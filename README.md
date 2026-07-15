@@ -18,19 +18,26 @@ system, engineering system, or general operational ERP. See
 
 ## Current implementation status
 
-**Prompt 1 of 22 — Foundation and architecture — complete.**
+**Prompt 2 of 22 — Core domain contracts, run lifecycle, storage
+boundaries, and architecture hardening — complete.**
 
-Implemented: portable configuration, workspace path resolution, logging,
-exception hierarchy, identifier/audit utilities, SQLite storage
-bootstrap with migrations, and a minimal CLI (`init` / `status` /
-`version`). See `docs/IMPLEMENTATION_LEDGER.md` for the authoritative,
-up-to-date status.
+Implemented so far: portable configuration, workspace path resolution,
+logging, exception hierarchy, identifier/audit utilities, SQLite storage
+bootstrap with additive migrations, a processing-run domain model with a
+centralized lifecycle state machine, an append-only audit-event
+foundation, a transaction policy, a storage boundary (repositories) over
+SQLite, an application-service layer (`RunService`), database health
+reporting, and a CLI covering `version` / `init` / `status` / `db
+health` / `run create|start|complete|fail|cancel|list|show`. See
+`docs/IMPLEMENTATION_LEDGER.md` for the authoritative, up-to-date status
+and `docs/DOMAIN_VOCABULARY.md` for canonical terminology.
 
 **Not yet implemented:** source archive/registry, workbook ingestion,
 schema mapping, cleaning/normalization, entity resolution, taxonomy,
 evidence/provenance, intelligence/confidence scoring, human review
 workflows, and the Phase 2 application. Nothing in this list should be
-assumed to exist yet.
+assumed to exist yet — see `docs/CAPABILITY_BOUNDARIES.md` for exactly
+what each future subsystem will and will not own.
 
 ## Requirements
 
@@ -63,11 +70,21 @@ PYTHONPATH=src python -m unittest discover -s tests
 
 ```bash
 data-compass version
-data-compass init      # resolve config, create workspace dirs, bootstrap DB
-data-compass status    # report configuration + workspace + database status as JSON
+data-compass init                    # resolve config, create workspace dirs, bootstrap DB
+data-compass status                  # config + workspace + database + run-summary status (JSON)
+data-compass db health               # deeper database health/integrity report (JSON)
+
+# Processing-run lifecycle (all go through the RunService application layer):
+data-compass run create --type demo_op --context '{"k":"v"}'
+data-compass run start <run_id>
+data-compass run complete <run_id> --summary '{"rows": 10}'
+data-compass run fail <run_id> --category validation --code E_BAD --message "bad input"
+data-compass run cancel <run_id>
+data-compass run list [--status running] [--type demo_op] [--limit 50]
+data-compass run show <run_id>       # run details + full audit-event history
 ```
 
-`init` and `status` accept `--workspace-root <path>` and `--log-level
+Every command accepts `--workspace-root <path>` and `--log-level
 <LEVEL>` to override configuration for a single invocation.
 
 ## Running tests
@@ -92,7 +109,10 @@ ruff format .
 mypy src
 ```
 
-These are optional and not required to run or test the application.
+These are optional and not required to run or test the application. See
+`docs/PHASE_1_ACCEPTANCE_CRITERIA.md` "Quality Baseline" for what has
+actually been run and verified versus what remains aspirational pending
+real PyPI access.
 
 ## Project structure
 
@@ -101,24 +121,29 @@ src/data_compass/
   config/       Portable configuration + workspace path resolution
   logging/      Logging bootstrap
   exceptions/   Exception hierarchy
-  identifiers/  Stable ID + audit timestamp utilities
-  storage/      SQLite persistence bootstrap + bundled migrations
-  cli/          Minimal CLI (init / status / version)
-  domain/       (placeholder for Prompt 3+)
-  services/     (placeholder for Prompt 3+)
+  identifiers/  Stable ID + audit timestamp utilities + UTC parsing
+  storage/      SQLite persistence bootstrap, migrations, transaction
+                policy, and the run/audit-event repository storage
+                boundary
+  domain/       Processing-run and audit-event domain models
+  services/     RunService application/use-case layer
+  cli/          CLI: version / init / status / db health / run *
   infra/        (placeholder for Prompt 3+)
 tests/
   unit/         Fast, isolated unit tests
-  integration/  End-to-end bootstrap + portability tests
+  integration/  End-to-end bootstrap, migration, and portability tests
 docs/           Project charter, architecture, invariants, decisions,
-                roadmap, acceptance criteria, portability/recovery model,
+                domain vocabulary, capability boundaries, roadmap,
+                acceptance criteria, portability/recovery model,
                 implementation ledger
 CLAUDE.md       Entry point for future Claude Code / AI coding sessions
 pyproject.toml  Project metadata, build config, tool config
 .gitignore      Excludes workspace data, secrets, and build artifacts
 ```
 
-Full architectural detail: `docs/ARCHITECTURE.md`.
+Full architectural detail: `docs/ARCHITECTURE.md`. Canonical
+terminology: `docs/DOMAIN_VOCABULARY.md`. Future-subsystem responsibility
+boundaries: `docs/CAPABILITY_BOUNDARIES.md`.
 
 ## Configuration
 

@@ -19,7 +19,16 @@ time, before changing anything.
    rationale (e.g. why SQLite, why JSON config instead of TOML).
 6. Read `docs/PHASE_1_ROADMAP.md` — the fixed 22-prompt roadmap and which
    prompt comes next.
-7. Inspect the existing code and tests under `src/` and `tests/` before
+7. Read `docs/DOMAIN_VOCABULARY.md` — canonical meaning of every domain
+   term (workspace, processing run, source file, master entity,
+   classification, evidence, review case, etc.). Never redefine a term
+   that already has a definition there; reconcile instead.
+8. Read `docs/CAPABILITY_BOUNDARIES.md` — the responsibility boundaries
+   and forbidden shortcuts for every future subsystem (source archive,
+   ingestion, entity resolution, taxonomy, evidence, intelligence, human
+   review, validation/recovery). Do not let one subsystem's prompt absorb
+   another subsystem's responsibility.
+9. Inspect the existing code and tests under `src/` and `tests/` before
    changing anything. Do not assume; verify.
 
 ## Hard rules

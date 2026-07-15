@@ -27,5 +27,9 @@ their own ledger entry — only the prompt's final, accepted state does.
 
 - **Prompt 1 of 22 — COMPLETE.** See `docs/IMPLEMENTATION_LEDGER.md` for
   what was actually built and the acceptance checklist result.
-- Prompts 2–22 are not started. Do not begin Prompt 2 without explicit
+- **Prompt 2 of 22 — COMPLETE.** Core domain contracts (processing runs,
+  lifecycle state machine, audit events), storage boundaries, transaction
+  policy, and schema-migration hardening. See
+  `docs/IMPLEMENTATION_LEDGER.md`.
+- Prompts 3–22 are not started. Do not begin Prompt 3 without explicit
   instruction, even if it seems like a natural continuation.

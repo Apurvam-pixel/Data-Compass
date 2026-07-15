@@ -98,3 +98,90 @@ present or locatable at runtime once the package is installed
 (especially via a wheel). Bundling migrations as package data
 (`importlib.resources`) means `bootstrap_database()` can always find and
 apply them regardless of how or where Data Compass was installed.
+
+## D7 — Repositories as concrete classes, not `Protocol`/ABC pairs (Prompt 2)
+
+**Decision:** `RunRepository` and `AuditEventRepository`
+(`data_compass.storage`) are concrete classes with documented method
+contracts, not a formal `typing.Protocol` or `abc.ABC` interface plus a
+separate SQLite implementation.
+
+**Why:** There is exactly one storage backend in Phase 1 (SQLite).
+Introducing a formal interface for a single implementation is
+abstraction with no present consumer — the "avoid abstraction for
+abstraction's sake" guidance in the Prompt 2 objective applies directly.
+The repository classes' public method signatures already define the
+contract a `Protocol` would extract; if a second backend is ever needed,
+extracting a `Protocol` from the existing methods is a small, mechanical
+refactor at that point, not a redesign.
+
+## D8 — Processing runs and audit events use JSON columns for extensible fields (Prompt 2)
+
+**Decision:** `processing_runs.context_json` / `summary_json` /
+`metrics_json` and `audit_events.payload_json` are stored as JSON text
+columns rather than normalized relational columns.
+
+**Why:** These fields' shape legitimately varies by `run_type` /
+`event_type` and is expected to grow across many future prompts (source
+discovery, ingestion, entity resolution, etc. will each want different
+context/summary shapes). Normalizing them now would mean either a wide,
+mostly-null column set or a migration for every new run type — both
+worse than a documented, deliberate trade-off. Fields that need to be
+efficiently queried/filtered (`status`, `run_type`, `occurred_at`, etc.)
+remain first-class indexed columns; only the genuinely
+variable-shaped, display/audit-oriented data is JSON.
+
+## D9 — No database-local (auto-increment) primary keys (Prompt 2)
+
+**Decision:** `processing_runs.run_id` and `audit_events.event_id` are
+application-generated random IDs (`data_compass.identifiers.new_id`),
+not SQLite `INTEGER PRIMARY KEY AUTOINCREMENT` row IDs.
+
+**Why:** Consistent with the Prompt 1 identifier policy
+(`docs/DATA_INVARIANTS.md` #7): identifiers must remain stable and
+collision-free even if data is exported, re-imported, or merged across
+workspaces — properties an auto-increment integer scoped to one SQLite
+file does not have. The small storage/index cost of TEXT UUIDs versus
+INTEGER row IDs is judged acceptable at Phase 1's expected scale (see
+`docs/ARCHITECTURE.md` "Performance and scale discipline").
+
+## D10 — SQLite integrity baseline: `busy_timeout` + `synchronous=FULL`, journal mode left at default (Prompt 2)
+
+**Decision:** Every connection sets `PRAGMA busy_timeout = 5000` and
+`PRAGMA synchronous = FULL` explicitly (in addition to the `PRAGMA
+foreign_keys = ON` already set in Prompt 1). Journal mode is left at
+SQLite's rollback-journal default; WAL mode is deliberately **not**
+enabled.
+
+**Why:** `busy_timeout` gives cheap tolerance for two short-lived
+connections briefly overlapping (a real possibility for a single-operator
+tool that may run a CLI command while another inspection connection is
+open) without adding any real complexity. `synchronous=FULL` is already
+SQLite's default for rollback-journal mode; setting it explicitly makes
+the durability choice self-documenting rather than silently inherited.
+WAL mode was evaluated and rejected for Phase 1: it would improve
+concurrent read/write throughput, which Phase 1 does not need yet, at
+the cost of creating additional `-wal`/`-shm` files alongside the main
+database file — which would break the "the workspace database is one
+file you can copy to back it up" property documented in D1 and
+`docs/PORTABILITY_AND_RECOVERY.md`. Revisit only if a real concurrency
+need arises, updating backup/restore documentation in the same change.
+
+## D11 — Transaction ownership: one flat `transaction()` block per unit of work, no nesting (Prompt 2)
+
+**Decision:** `data_compass.storage.database.transaction(conn)` is a
+context manager providing commit-on-success/rollback-on-exception
+semantics. It does not support nesting, and no savepoint-based emulation
+of nested transactions was implemented.
+
+**Why:** SQLite has no true nested transactions. Emulating them via
+`SAVEPOINT`/`RELEASE` is possible but adds real complexity (partial
+rollback semantics, interaction with the outer transaction) that Phase
+1's actual workloads do not need: every current unit of work (create a
+run + append its creation audit event; transition a run + append its
+transition audit event) is a single flat sequence of statements. If a
+future prompt finds a genuine need to compose two independently
+transactional operations, the correct pattern is to give them a shared
+connection and one outer `transaction()` block, not nested calls — this
+is documented directly in the `transaction()` docstring so future
+sessions do not reach for ad hoc nesting.

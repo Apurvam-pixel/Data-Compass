@@ -1,0 +1,157 @@
+"""Schema migration policy tests: fresh install, Prompt 1 -> Prompt 2
+upgrade, and idempotence.
+
+See docs/DECISIONS.md for the full migration/schema-evolution policy
+this exercises.
+"""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from data_compass.storage import applied_migrations, bootstrap_database, get_connection
+from data_compass.storage.database import _migration_files, apply_migrations
+
+
+class TestFreshDatabaseMigration(unittest.TestCase):
+    def test_fresh_database_gets_all_bundled_migrations(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_file = Path(tmp) / "db" / "data_compass.db"
+            conn = bootstrap_database(db_file)
+            try:
+                applied = applied_migrations(conn)
+                expected = {version for version, _ in _migration_files()}
+                self.assertEqual(applied, expected)
+                self.assertIn("0001_initial", applied)
+                self.assertIn("0002_processing_runs", applied)
+            finally:
+                conn.close()
+
+    def test_fresh_database_has_processing_runs_and_audit_events_tables(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_file = Path(tmp) / "db" / "data_compass.db"
+            conn = bootstrap_database(db_file)
+            try:
+                tables = {
+                    row["name"]
+                    for row in conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table';"
+                    ).fetchall()
+                }
+                self.assertIn("processing_runs", tables)
+                self.assertIn("audit_events", tables)
+                self.assertIn("schema_migrations", tables)
+                self.assertIn("workspace_info", tables)
+            finally:
+                conn.close()
+
+
+class TestPromptOneToPromptTwoUpgrade(unittest.TestCase):
+    """Simulates a workspace created under Prompt 1 (only migration 0001
+    applied) and verifies it upgrades safely and additively."""
+
+    def test_prompt1_workspace_upgrades_to_prompt2_schema(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_file = Path(tmp) / "db" / "data_compass.db"
+            conn = get_connection(db_file)
+            try:
+                # Simulate a Prompt-1-only workspace: apply *only* the first
+                # bundled migration by hand, bypassing apply_migrations().
+                migrations = _migration_files()
+                first_version, first_sql = migrations[0]
+                self.assertEqual(first_version, "0001_initial")
+
+                conn.executescript(first_sql)
+                conn.execute(
+                    "INSERT INTO schema_migrations (version, applied_at, description) "
+                    "VALUES (?, ?, ?);",
+                    (first_version, "2026-01-01T00:00:00+00:00", "simulated Prompt 1 state"),
+                )
+                conn.commit()
+
+                # Sanity check: Prompt 2 tables do not exist yet.
+                tables_before = {
+                    row["name"]
+                    for row in conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table';"
+                    ).fetchall()
+                }
+                self.assertNotIn("processing_runs", tables_before)
+
+                # Now run the real upgrade path.
+                newly_applied = apply_migrations(conn)
+                self.assertEqual(newly_applied, ["0002_processing_runs"])
+
+                tables_after = {
+                    row["name"]
+                    for row in conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table';"
+                    ).fetchall()
+                }
+                self.assertIn("processing_runs", tables_after)
+                self.assertIn("audit_events", tables_after)
+
+                # The original Prompt 1 tables and their data must survive
+                # untouched -- additive migration, not a rewrite.
+                self.assertIn("workspace_info", tables_after)
+                applied = applied_migrations(conn)
+                self.assertEqual(applied, {"0001_initial", "0002_processing_runs"})
+            finally:
+                conn.close()
+
+
+class TestMigrationIdempotence(unittest.TestCase):
+    def test_repeated_apply_migrations_is_idempotent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_file = Path(tmp) / "db" / "data_compass.db"
+            conn = get_connection(db_file)
+            try:
+                first_pass = apply_migrations(conn)
+                self.assertTrue(len(first_pass) >= 1)
+
+                second_pass = apply_migrations(conn)
+                self.assertEqual(second_pass, [])
+
+                third_pass = apply_migrations(conn)
+                self.assertEqual(third_pass, [])
+            finally:
+                conn.close()
+
+    def test_repeated_bootstrap_does_not_duplicate_workspace_info(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_file = Path(tmp) / "db" / "data_compass.db"
+            bootstrap_database(db_file).close()
+            bootstrap_database(db_file).close()
+            bootstrap_database(db_file).close()
+
+            conn = get_connection(db_file)
+            try:
+                count = conn.execute("SELECT COUNT(*) AS n FROM workspace_info;").fetchone()["n"]
+                self.assertEqual(count, 1)
+            finally:
+                conn.close()
+
+
+class TestMigrationHistoryInspectable(unittest.TestCase):
+    def test_migration_history_has_ordered_readable_records(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_file = Path(tmp) / "db" / "data_compass.db"
+            conn = bootstrap_database(db_file)
+            try:
+                rows = conn.execute(
+                    "SELECT version, applied_at, description "
+                    "FROM schema_migrations ORDER BY version;"
+                ).fetchall()
+                versions = [row["version"] for row in rows]
+                self.assertEqual(versions, sorted(versions))
+                for row in rows:
+                    self.assertTrue(row["applied_at"])
+                    self.assertTrue(row["description"])
+            finally:
+                conn.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

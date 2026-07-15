@@ -1,9 +1,12 @@
-# Phase 1 — Prompt 1 Acceptance Criteria
+# Phase 1 Acceptance Criteria
 
-Restated from the Prompt 1 objective, with the actual result recorded.
-See the final chat response for the authoritative PASS/FAIL table; this
-file documents *what each criterion means* so future sessions can
-re-verify it without needing the original prompt text.
+Restated from each prompt's objective, with the actual result recorded.
+See the final chat response for each prompt's authoritative PASS/FAIL
+table; this file documents *what each criterion means* so future
+sessions can re-verify it without needing the original prompt text. One
+section per completed prompt, oldest first.
+
+# Prompt 1 Acceptance Criteria
 
 | # | Criterion | How to re-verify |
 |---|---|---|
@@ -60,3 +63,41 @@ output in `docs/IMPLEMENTATION_LEDGER.md`, and only then may this
 document be updated to say those tools passed. Until that happens, no
 document in this repository should claim ruff/mypy/pytest were run
 successfully — only that the offline baseline above was.
+
+# Prompt 2 Acceptance Criteria
+
+| # | Criterion | How to re-verify |
+|---|---|---|
+| 1 | Prompt 1 functionality remains working | `tests/unit/test_cli.py`, `tests/unit/test_config.py`, etc. all still pass. |
+| 2 | Existing workspaces upgrade safely through additive migrations | `tests/integration/test_migrations.py::TestPromptOneToPromptTwoUpgrade`. |
+| 3 | Fresh workspaces initialize to the latest schema | `tests/integration/test_migrations.py::TestFreshDatabaseMigration`. |
+| 4 | Processing runs have a clear, persisted model | `data_compass.domain.runs.ProcessingRun`; `src/data_compass/storage/migrations/0002_processing_runs.sql`. |
+| 5 | Run lifecycle transitions are centralized and validated | `data_compass.domain.runs.validate_transition`; `tests/unit/test_domain_runs.py`. |
+| 6 | Invalid lifecycle transitions are rejected | `tests/unit/test_domain_runs.py::TestInvalidTransitions`. |
+| 7 | Failures can be recorded durably and safely | `data_compass.domain.runs.FailureInfo`/`FailureCategory`; `tests/unit/test_run_service.py::test_fail_run_records_failure_info`. |
+| 8 | A transaction policy exists, is implemented, and is tested | `data_compass.storage.database.transaction`; `tests/unit/test_transactions.py`. |
+| 9 | Successful multi-step transactions commit | `tests/unit/test_transactions.py::test_successful_multi_step_work_commits`. |
+| 10 | Failed multi-step transactions roll back | `tests/unit/test_transactions.py::test_failed_multi_step_work_rolls_back_entirely` and `test_partial_failure_does_not_leave_first_insert_orphaned`. |
+| 11 | Persisted timestamps use a documented UTC policy | `docs/ARCHITECTURE.md` "Timestamp policy"; `data_compass.identifiers`. |
+| 12 | Timestamp behavior is tested | `tests/unit/test_identifiers.py::TestTimestampRoundTrip`. |
+| 13 | Identifier policy is documented and consistent | `docs/ARCHITECTURE.md` "Identifier policy"; `docs/DECISIONS.md` D9. |
+| 14 | A minimal append-oriented audit-event foundation exists | `data_compass.domain.audit.AuditEvent`; `data_compass.storage.audit_repository.AuditEventRepository`. |
+| 15 | Audit events are clearly distinguished from future provenance/evidence | `data_compass.domain.audit` module docstring; `docs/DATA_INVARIANTS.md` #9; `docs/CAPABILITY_BOUNDARIES.md`. |
+| 16 | Storage boundaries prevent arbitrary SQL from spreading through domain/application code | `RunRepository`/`AuditEventRepository` are the only modules with SQL for these tables; `docs/DECISIONS.md` D7. |
+| 17 | Application services/use cases enforce current domain rules | `data_compass.services.RunService`; CLI never imports storage directly. |
+| 18 | Future subsystem capability boundaries are explicitly documented | `docs/CAPABILITY_BOUNDARIES.md`. |
+| 19 | Migration policy is documented and tested | `docs/ARCHITECTURE.md` "Schema evolution policy"; `docs/DECISIONS.md`; `tests/integration/test_migrations.py`. |
+| 20 | Prompt 1 → Prompt 2 schema upgrade is tested | `tests/integration/test_migrations.py::TestPromptOneToPromptTwoUpgrade`. |
+| 21 | Migration idempotence is tested | `tests/integration/test_migrations.py::TestMigrationIdempotence`. |
+| 22 | Database health/status can be inspected | `data_compass.storage.database_health`; `data-compass db health`. |
+| 23 | Machine-readable operational status exists | `data-compass status` (extended with `run_summary`, migration/schema info). |
+| 24 | CLI additions use service boundaries | `src/data_compass/cli/main.py` `run`/`db` commands call `RunService`/`database_health` only. |
+| 25 | Portability remains intact | `tests/integration/test_portability.py` (unchanged, still passing); no new machine-specific paths added. |
+| 26 | No GitHub runtime dependency exists | No code path added in Prompt 2 imports/calls a GitHub API. |
+| 27 | No internet runtime dependency exists | All Prompt 2 code uses only the standard library. |
+| 28 | No confidential dataset, database, credential, or secret is tracked by Git | Tracked-file audit in the final chat response. |
+| 29 | All automated tests pass | See Verification Results in the final chat response. |
+| 30 | The configured offline quality baseline passes | Same offline baseline defined under Prompt 1's "Quality Baseline" section, re-run for Prompt 2's new files. |
+| 31 | Documentation accurately reflects the implementation | `docs/ARCHITECTURE.md`, `docs/DATA_INVARIANTS.md`, `docs/DECISIONS.md`, `docs/DOMAIN_VOCABULARY.md`, `docs/CAPABILITY_BOUNDARIES.md`. |
+| 32 | The implementation ledger records Prompt 2 only after mandatory criteria pass | `docs/IMPLEMENTATION_LEDGER.md`. |
+| 33 | Prompt 3 has not been prematurely implemented | No source-file discovery, fingerprinting, archive copying, workbook parsing, or ingestion code exists anywhere in `src/`. |

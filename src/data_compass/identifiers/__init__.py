@@ -17,6 +17,9 @@ Principles (see docs/DATA_INVARIANTS.md for the full rationale):
    UTC.
 5. Nothing in this module deletes or mutates history; deterministic and
    random IDs are pure functions / generators only.
+6. Timestamps are always parsed back through ``parse_utc_iso`` rather
+   than ad hoc ``datetime.fromisoformat`` calls scattered around the
+   codebase, so round-tripping stays centralized and consistent.
 """
 
 from __future__ import annotations
@@ -69,4 +72,23 @@ def utcnow_iso() -> str:
     return utcnow().isoformat()
 
 
-__all__ = ["new_id", "deterministic_id", "utcnow", "utcnow_iso"]
+def parse_utc_iso(value: str) -> datetime:
+    """Parse an ISO-8601 timestamp string back into a timezone-aware
+    UTC ``datetime``.
+
+    Accepts both the ``+00:00`` offset form produced by ``utcnow_iso``
+    and a trailing ``Z`` (common in external/interchange data), so
+    round-tripping a value this module produced is always safe, and
+    parsing a reasonable external UTC timestamp does not require a
+    separate helper. Naive (timezone-less) strings are rejected --
+    every persisted Data Compass timestamp must carry explicit UTC
+    offset information; see docs/DATA_INVARIANTS.md.
+    """
+    normalized = value[:-1] + "+00:00" if value.endswith("Z") else value
+    parsed = datetime.fromisoformat(normalized)
+    if parsed.tzinfo is None:
+        raise ValueError(f"Timestamp {value!r} is not timezone-aware; expected UTC offset.")
+    return parsed.astimezone(timezone.utc)
+
+
+__all__ = ["new_id", "deterministic_id", "utcnow", "utcnow_iso", "parse_utc_iso"]

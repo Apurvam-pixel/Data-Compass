@@ -5,7 +5,7 @@ from __future__ import annotations
 import unittest
 from datetime import timezone
 
-from data_compass.identifiers import deterministic_id, new_id, utcnow
+from data_compass.identifiers import deterministic_id, new_id, parse_utc_iso, utcnow, utcnow_iso
 
 
 class TestIdentifiers(unittest.TestCase):
@@ -33,6 +33,34 @@ class TestIdentifiers(unittest.TestCase):
         now = utcnow()
         self.assertIsNotNone(now.tzinfo)
         self.assertEqual(now.tzinfo, timezone.utc)
+
+
+class TestTimestampRoundTrip(unittest.TestCase):
+    def test_utcnow_iso_round_trips_through_parse_utc_iso(self) -> None:
+        original = utcnow()
+        serialized = original.isoformat()
+        parsed = parse_utc_iso(serialized)
+        self.assertEqual(parsed, original)
+
+    def test_utcnow_iso_helper_round_trips(self) -> None:
+        serialized = utcnow_iso()
+        parsed = parse_utc_iso(serialized)
+        self.assertEqual(parsed.isoformat(), serialized)
+
+    def test_parse_utc_iso_accepts_z_suffix(self) -> None:
+        parsed_offset = parse_utc_iso("2026-01-01T12:00:00+00:00")
+        parsed_z = parse_utc_iso("2026-01-01T12:00:00Z")
+        self.assertEqual(parsed_offset, parsed_z)
+
+    def test_parse_utc_iso_rejects_naive_timestamp(self) -> None:
+        with self.assertRaises(ValueError):
+            parse_utc_iso("2026-01-01T12:00:00")
+
+    def test_parse_utc_iso_normalizes_non_utc_offset_to_utc(self) -> None:
+        parsed = parse_utc_iso("2026-01-01T12:00:00+05:30")
+        self.assertEqual(parsed.tzinfo, timezone.utc)
+        self.assertEqual(parsed.hour, 6)
+        self.assertEqual(parsed.minute, 30)
 
 
 if __name__ == "__main__":

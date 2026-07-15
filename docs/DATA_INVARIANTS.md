@@ -88,3 +88,41 @@ Real marketing datasets and any operational data must never be committed
 to the Git repository. They live only in the user-configured workspace
 (see `docs/PORTABILITY_AND_RECOVERY.md`), which is excluded from version
 control by `.gitignore`.
+
+## 9. Audit events are not provenance
+
+A durable, append-only audit-event log (`data_compass.domain.audit`,
+Prompt 2) records *that* the system or a user took an action, and when.
+It is not, and must never be treated as, the mechanism that satisfies
+invariant #3 (provenance). Provenance/evidence (Prompt 17) records *why
+a data fact exists* and traces it to specific source occurrences; audit
+events record system/user actions. A future subsystem that logs "run X
+classified company Y" as an audit event has not thereby recorded
+provenance for the classification -- it still needs a real evidence
+record.
+
+## 10. Consequential decisions must be auditable and reversible
+
+Future merge, split, override, review, and classification decisions
+(entity resolution, human review, taxonomy) must retain enough history
+that the decision itself -- who/what made it, when, and based on what --
+can be inspected later, and, where the architecture permits, reversed.
+This is distinct from invariant #1 (never overwrite historical *source*
+data): this invariant is about the system's own *decisions* being
+equally non-destructive. The audit-event foundation introduced in
+Prompt 2 is the first piece of durable infrastructure this will build on;
+it is not yet sufficient on its own for full decision reversibility, which
+arrives with entity resolution (Prompts 13-15) and human review
+(Prompt 20).
+
+## 11. Lifecycle transitions never happen ad hoc
+
+Once a concept has a defined lifecycle (as processing runs do from
+Prompt 2 onward), every transition must route through that concept's
+single centralized transition rule (e.g.
+`data_compass.domain.runs.validate_transition`) rather than being checked
+or branched on with scattered status-string comparisons. This keeps
+"what states can X be in, and how does it get there" answerable by
+reading one place, not by auditing the whole codebase -- and is expected
+to apply to future lifecycle-bearing concepts (review cases, entity
+resolution decisions) the same way.

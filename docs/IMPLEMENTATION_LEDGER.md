@@ -133,3 +133,91 @@ Prompt 1 and does not increment the roadmap prompt count.
 **Result:** Prompt 1 remains COMPLETE. All mandatory acceptance criteria
 are satisfied against the criteria as now precisely worded (criterion 19
 against the offline baseline, not against ruff/mypy/pytest).
+
+## Prompt 2 of 22 — Core Domain Contracts, Run Lifecycle, Storage Boundaries, and Architecture Hardening
+
+**Status:** COMPLETE
+
+**Date recorded:** 2026-07-15
+
+**Baseline verified before starting:** 38/38 tests passing (Prompt 1 +
+repair-pass baseline), working tree clean at commit `cbc831e`, no stale
+`.git` locks blocking read operations, no confidential data tracked.
+
+**What was built:**
+
+- `docs/DOMAIN_VOCABULARY.md`: canonical definitions for every major
+  Data Compass concept (workspace through export/compiled output),
+  marked `[implemented]` / `[modeled]` / `[future]`, so later prompts
+  cannot silently redefine a term.
+- `docs/CAPABILITY_BOUNDARIES.md`: responsibility boundaries and
+  forbidden shortcuts for every future subsystem (source archive through
+  validation/recovery).
+- Processing-run domain model (`data_compass.domain.runs`):
+  `ProcessingRun` (immutable snapshot), `RunStatus` (7 states),
+  `FailureCategory`/`FailureInfo`, a single centralized transition table
+  (`validate_transition`), and `ProcessingRun.with_transition()` as the
+  only sanctioned way to change a run's status.
+- Audit-event domain model (`data_compass.domain.audit`): `AuditEvent`,
+  `new_audit_event()`, with the audit-vs-provenance distinction
+  documented directly in the module docstring and reinforced in
+  `docs/DATA_INVARIANTS.md` #9.
+- Timestamp hardening: `data_compass.identifiers.parse_utc_iso()` added
+  (round-trips `utcnow_iso()` output and accepts a trailing `Z`; rejects
+  naive timestamps).
+- Additive migration `0002_processing_runs.sql`: `processing_runs` and
+  `audit_events` tables with indexes on every expected lookup column;
+  does not modify `0001_initial.sql`.
+- Storage boundary: `data_compass.storage.database.transaction()`
+  (commit-on-success/rollback-on-exception, no nesting),
+  `RunRepository`, `AuditEventRepository` (append-only, no update/delete
+  method exists on it at all — asserted directly in a test).
+- `database_health()`: schema version, up-to-date check, `PRAGMA
+  quick_check` integrity result, foreign-key-violation count. SQLite
+  integrity baseline hardened: `busy_timeout=5000`, `synchronous=FULL`
+  set explicitly; WAL mode deliberately not enabled (documented
+  trade-off, `docs/DECISIONS.md` D10).
+- Application service layer: `data_compass.services.RunService`
+  (`create_run`, `start_run`, `complete_run`, `fail_run`, `cancel_run`,
+  `mark_interrupted`, `get_run`, `list_runs`, `run_history`,
+  `run_summary`) — the CLI never imports storage/SQL directly.
+- CLI additions: `db health`; `run create|start|complete|fail|cancel|
+  list|show`; `status` extended with `run_summary` and schema/migration
+  info.
+- 82 new tests (38 -> 120 total): run lifecycle (valid/invalid
+  transitions, terminal-state enforcement), timestamp round-trip,
+  repository CRUD/list/count, audit-event append/ordering/immutability
+  (no mutation method exists), transaction commit/rollback (including a
+  constraint-violation-mid-transaction case), fresh-database migration,
+  simulated Prompt-1-to-Prompt-2 schema upgrade, migration idempotence,
+  migration-history inspectability, database health reporting, run
+  service lifecycle end-to-end, and CLI coverage of every new command.
+  All 120 pass via `python -m unittest discover -s tests` (zero
+  third-party dependencies).
+- Documentation updated: `README.md`, `docs/ARCHITECTURE.md` (run model,
+  lifecycle, storage boundaries, transaction policy, timestamp/identifier
+  policy, audit-vs-provenance, schema evolution, database integrity,
+  performance/scale discipline, CLI), `docs/DATA_INVARIANTS.md` (#9-#11
+  added), `docs/DECISIONS.md` (D7-D11 added), `docs/PHASE_1_ROADMAP.md`,
+  `CLAUDE.md` (reads the two new docs), and
+  `docs/PHASE_1_ACCEPTANCE_CRITERIA.md` (Prompt 2 section added; file
+  header generalized to cover multiple prompts).
+
+**Key decisions:** see `docs/DECISIONS.md` D7-D11 (concrete repository
+classes over a premature `Protocol`/ABC pair; JSON columns for
+genuinely-variable-shaped run/event fields; application-generated IDs
+over auto-increment row IDs; `busy_timeout`/`synchronous=FULL` with WAL
+deliberately deferred; one flat `transaction()` block per unit of work,
+no nested-transaction emulation).
+
+**Known limitations carried forward:** identical PyPI-access limitation
+as Prompt 1 (see that section and
+`docs/PHASE_1_ACCEPTANCE_CRITERIA.md` "Quality Baseline") — `ruff`/
+`mypy`/`pytest` remain uninstalled and unrun; the same offline baseline
+(`py_compile`, `compileall`, AST-based unused-import/line-length scan)
+was re-run against every Prompt 2 file and passes with 0 issues.
+`mark_interrupted()` exists as a transition primitive but nothing yet
+detects an actually-interrupted run (reserved for Prompt 21).
+
+**Next prompt:** Phase 1 Prompt 3 of 22 — Source Archive and File
+Registry. Not started.
