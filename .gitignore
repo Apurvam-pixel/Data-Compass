@@ -1,0 +1,55 @@
+# --- Data Compass workspace (marketing datasets, database, exports, etc.) ---
+# The workspace lives outside the repo by default (see docs/ARCHITECTURE.md),
+# but these patterns guard against it accidentally being created/nested
+# inside the repository directory.
+/DataCompassWorkspace/
+/workspace/
+/data/
+*.db
+*.sqlite
+*.sqlite3
+/source_archive/
+/quarantine/
+/exports/
+/backups/
+/manifests/
+/processing_state/
+
+# --- Secrets & environment ---
+.env
+.env.*
+!*.env.example
+*.key
+*.pem
+secrets.toml
+config.local.toml
+
+# --- Logs ---
+*.log
+/logs/
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# --- IDE ---
+.vscode/
+.idea/
+*.swp
+
+# --- OS ---
+.DS_Store
+Thumbs.db
