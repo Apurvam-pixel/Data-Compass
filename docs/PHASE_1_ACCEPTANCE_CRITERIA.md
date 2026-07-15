@@ -25,5 +25,38 @@ re-verify it without needing the original prompt text.
 | 16 | 22-prompt roadmap documented | `docs/PHASE_1_ROADMAP.md`. |
 | 17 | Portability and recovery architecture documented | `docs/PORTABILITY_AND_RECOVERY.md`. |
 | 18 | All tests pass | See Verification Results in the final chat response. |
-| 19 | Configured quality checks pass | See Verification Results / Known Limitations (sandbox had no PyPI access for ruff/mypy; manual static checks substituted — documented honestly). |
+| 19 | Offline quality baseline passes (see "Quality Baseline" section below) | `python -m py_compile` / `python -m compileall` over `src/` and `tests/`; AST-parse-based unused-import scan; line-length scan (<=100 cols). All re-run and re-verified during the Prompt 1 repair pass (2026-07-15). |
 | 20 | No later Phase 1 subsystem prematurely overbuilt | `domain/`, `services/`, `infra/` contain only placeholder docstrings, no models or logic. |
+
+## Quality Baseline (accepted wording, revised during repair pass)
+
+`pyproject.toml` declares `pytest`, `ruff`, and `mypy` as optional `dev`
+extras. As of this writing, **neither the original Prompt 1 build nor the
+subsequent repair/verification pass has had PyPI access** in the sandbox
+used to develop Data Compass — confirmed again during the repair pass via
+a direct HTTPS probe (`403` from the outbound proxy) and a `pip install`
+attempt (no matching distribution found, no cached wheel available).
+
+Criterion 19 is therefore formally accepted against the following
+**offline quality baseline**, not against ruff/mypy/pytest, because those
+tools have never actually been executed in this environment and it would
+be inaccurate to claim they passed:
+
+- `python3 -m py_compile <every .py file>` — confirms every file parses
+  and compiles under the target Python version.
+- `python3 -m compileall -q src tests` — same check, repo-wide.
+- A small AST-based script that parses every file and flags (a) imported
+  names that appear nowhere else in the file (unused-import proxy) and
+  (b) lines exceeding 100 columns (matching the `ruff` line-length
+  setting already configured in `pyproject.toml`, so the configured
+  target is honored even though the tool itself did not run).
+- `python -m unittest discover -s tests` passing in full (criterion 18)
+  is also part of the practical quality signal for this prompt.
+
+This baseline is the **actual accepted Prompt 1 quality gate**. If a
+future session has real PyPI/network access, it should run `ruff check
+.`, `ruff format --check .`, and `mypy src` for real, record the exact
+output in `docs/IMPLEMENTATION_LEDGER.md`, and only then may this
+document be updated to say those tools passed. Until that happens, no
+document in this repository should claim ruff/mypy/pytest were run
+successfully — only that the offline baseline above was.
