@@ -185,3 +185,83 @@ transactional operations, the correct pattern is to give them a shared
 connection and one outer `transaction()` block, not nested calls — this
 is documented directly in the `transaction()` docstring so future
 sessions do not reach for ad hoc nesting.
+
+## D12 — Deterministic IDs for content and archive objects, random IDs for source roots and observations (Prompt 3)
+
+**Decision:** `content_id` = `deterministic_id(algorithm, digest,
+namespace="data-compass-content-object")`; `archive_id` =
+`deterministic_id(content_id, namespace="data-compass-archive-object")`.
+`source_root_id` and `observation_id` remain random (`new_id()`).
+
+**Why:** Content identity and its archive are *derivable from the bytes
+themselves* — the same fingerprint must always resolve to the same
+`content_id` so that re-scanning the same file (or the same content
+under a different path/root) is naturally idempotent without a
+check-then-insert race:
+`ContentObjectRepository.get_or_create` can safely `INSERT OR IGNORE`
+then `SELECT`, because two calls with the same fingerprint can never
+mint two different IDs. A source root and a source observation are not
+content facts — a source root is a human registration decision and an
+observation is a point-in-time event — so they use the existing D9
+random-ID policy instead. This directly fulfills the "reserved for
+future source-file identity" note left in Prompt 2's identifier-policy
+documentation.
+
+## D13 — Immutable archive is content-addressed, not organized by original filename (Prompt 3)
+
+**Decision:** Archived bytes live at
+`source_archive/<algorithm>/<digest[0:2]>/<digest[2:4]>/<digest><ext>`,
+derived purely from the verified fingerprint, never from the original
+filename or path.
+
+**Why:** Content addressing gives three properties for free that a
+filename-based layout cannot: (1) identical content from different
+paths/source roots/machines always maps to the same archive object, so
+storage is naturally deduplicated; (2) two different files can never
+collide on the same archive path (barring an actual hash collision,
+handled as an integrity emergency via `ArchiveIntegrityError`); (3) the
+archive layout itself carries no machine-specific or original-filename
+information, which directly serves portability (see
+`docs/SOURCE_CUSTODY.md` and the portability test suite). The two-level
+hex-prefix sharding (`ab/cd/...`) avoids putting an unbounded number of
+files in one directory, a standard content-addressed-storage practice.
+
+## D14 — Isolated file failures produce run-level warnings; archive integrity failures fail the run (Prompt 3)
+
+**Decision:** A single unreadable/unstable file during a scan is
+recorded as a `FAILED`/`UNSTABLE` source observation and counted; the
+run still completes (marked `COMPLETED_WITH_WARNINGS` if any such file
+existed) rather than aborting. An `ArchiveIntegrityError` (an existing
+archived object does not match its expected fingerprint) aborts the scan
+immediately and fails the run with `FailureCategory.INTERNAL`.
+
+**Why:** These are different classes of problem. A single bad file is
+expected, common (permission errors, transient locks, files that vanish
+mid-scan on a live filesystem), and recoverable on the next scan — there
+is no reason thousands of other genuinely good files should go
+unregistered because of one bad one. An archive integrity mismatch,
+however, means Data Compass can no longer trust that the bytes at a
+supposedly-immutable archive location are what they claim to be; that is
+a system-wide trust problem, not a per-file inconvenience, and continuing
+to archive more content on top of an already-compromised archive would
+risk compounding the damage. See `docs/SOURCE_CUSTODY.md` "Orchestration"
+for the full policy and
+`tests/unit/test_source_scan_service.py::TestFailureAndWarningPolicy` for
+the tests exercising both paths.
+
+## D15 — Audit granularity: one summary event per scan, not one event per file (Prompt 3)
+
+**Decision:** `SourceScanService.scan()` emits exactly one
+`source_scan_summary` audit event per scan (carrying the full aggregate
+counters), in addition to the standard `RunService` lifecycle events —
+never one audit event per discovered/registered file.
+
+**Why:** A real source root can contain thousands of files. An
+audit-event-per-file policy would flood the append-only audit log
+without adding information beyond what the aggregate counters (in the
+run's `summary` and the audit event's `payload`) and the already
+bounded-query-able `source_observations` table provide. If a future need
+arises to answer "what happened to file X specifically," the correct
+place to look is the `source_observations` registry (already indexed by
+`(source_root_id, relative_path)` and by `discovery_run_id`), not the
+audit log.

@@ -6,6 +6,11 @@ independent temporary "workspace roots" (standing in for different
 machines/drives/usernames), initializes correctly every time and produces
 an isolated, non-overlapping workspace for each root.
 
+Also covers Prompt 3 portability: source-root registration is portable
+(current path is operational, not identity), archive object identity is
+content-addressed rather than tied to any machine path, and the exported
+source manifest excludes machine-specific absolute paths by default.
+
 This is the automated counterpart to docs/PORTABILITY_AND_RECOVERY.md.
 """
 
@@ -13,13 +18,18 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
 from data_compass.cli.main import main
 from data_compass.config import load_config
-from data_compass.storage import database_status
+from data_compass.config.paths import WorkspaceLayout
+from data_compass.services.manifest_service import ManifestService
+from data_compass.services.source_root_service import SourceRootService
+from data_compass.services.source_scan_service import SourceScanService
+from data_compass.storage import apply_migrations, database_status, get_connection
 
 
 class TestPortability(unittest.TestCase):
@@ -76,6 +86,73 @@ class TestPortability(unittest.TestCase):
         self.assertEqual(config_old.workspace_root, old_location.resolve())
         self.assertEqual(config_new.workspace_root, new_location.resolve())
         self.assertNotEqual(config_old.workspace_root, config_new.workspace_root)
+
+
+class TestSourceCustodyPortability(unittest.TestCase):
+    """Prompt 3: source-root current path is operational, not identity;
+    archive identity is content-addressed; the exported manifest excludes
+    machine-specific absolute paths by default."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp_path = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+
+    def _build_workspace(self, machine_label: str):
+        workspace_root = self.tmp_path / machine_label / "DataCompassWorkspace"
+        workspace = WorkspaceLayout.from_root(workspace_root)
+        workspace.ensure()
+        conn = get_connection(workspace.database_file)
+        apply_migrations(conn)
+        conn.close()
+        return workspace_root, workspace
+
+    def test_same_content_registers_identically_under_different_machine_paths(self) -> None:
+        """Simulates the same logical source (e.g. a restored backup)
+        appearing at a different absolute path on two different
+        "machines": the resulting content identity and archive digest
+        must be identical, even though the source-root current path and
+        workspace root differ completely."""
+        content_bytes = b"same underlying marketing data bytes"
+
+        digests = []
+        for machine_label in ("machine_a", "machine_b"):
+            workspace_root, workspace = self._build_workspace(machine_label)
+            source_dir = self.tmp_path / machine_label / "Drive" / "MarketingData"
+            source_dir.mkdir(parents=True)
+            (source_dir / "customers.xlsx").write_bytes(content_bytes)
+
+            root_svc = SourceRootService(workspace.database_file, workspace_root)
+            scan_svc = SourceScanService(workspace.database_file, workspace)
+            root = root_svc.register(label="Marketing Data", root_path=source_dir)
+            scan_svc.scan(root.source_root_id)
+
+            manifest = ManifestService(workspace.database_file).build_manifest()
+            digests.append(manifest["content_objects"][0]["digest"])
+
+        self.assertEqual(digests[0], digests[1])
+
+    def test_exported_manifest_excludes_machine_specific_paths_by_default(self) -> None:
+        workspace_root, workspace = self._build_workspace("machine_x")
+        source_dir = self.tmp_path / "machine_x" / "SourceData"
+        source_dir.mkdir(parents=True)
+        (source_dir / "data.csv").write_bytes(b"portable content")
+
+        root_svc = SourceRootService(workspace.database_file, workspace_root)
+        scan_svc = SourceScanService(workspace.database_file, workspace)
+        root = root_svc.register(label="Source Data", root_path=source_dir)
+        scan_svc.scan(root.source_root_id)
+
+        manifest = ManifestService(workspace.database_file).build_manifest()
+        serialized = json.dumps(manifest)
+        self.assertNotIn(str(workspace_root), serialized)
+        self.assertNotIn(str(source_dir), serialized)
+
+        # Archive identity itself must be content-addressed, not derived
+        # from any machine-specific path.
+        archive_path = manifest["archive_objects"][0]["archive_relative_path"]
+        self.assertNotIn(str(workspace_root), archive_path)
+        self.assertTrue(archive_path.startswith("sha256/"))
 
 
 if __name__ == "__main__":

@@ -51,12 +51,40 @@ backup/restore engine on top of.
   directory trees standing in for different drives/usernames/operating
   systems) in a single test run, with zero cross-contamination.
 
+## What Prompt 3 adds
+
+- **Source roots are portable by construction.** A source root's
+  `source_root_id` and `label` are the stable identity; its `root_path`
+  is explicitly documented and implemented as the *current machine's*
+  access path, never canonical identity. Restoring the same logical
+  source location at a different absolute path on a different machine is
+  a re-registration (or a future "repoint" operation), not an identity
+  change -- see `docs/SOURCE_CUSTODY.md` "Source location and portability
+  model".
+- **Content and archive identity are content-addressed.** `content_id`
+  and the archive path under `source_archive/` are derived purely from a
+  SHA-256 fingerprint, never from any path. The same bytes scanned on two
+  different machines, at two completely different absolute paths,
+  resolve to byte-identical `content_id`/digest values -- verified
+  directly in
+  `tests/integration/test_portability.py::TestSourceCustodyPortability`.
+- **The source manifest export is portable by default.**
+  `data_compass.services.manifest_service.ManifestService.build_manifest()`
+  excludes every source root's current `root_path` unless
+  `include_machine_paths=True` is explicitly requested -- every other
+  field in the export (IDs, labels, relative paths, digests,
+  archive-relative paths) is already machine-independent. This is not yet
+  a restore mechanism (see below); it is a portable inventory snapshot.
+
 ## What later prompts must add
 
 - An explicit backup command that copies (or snapshots) the workspace
   database, exports a source manifest, and computes integrity checksums.
 - A restore command that validates a workspace against its manifest and
-  checksums before allowing normal operation to resume.
+  checksums before allowing normal operation to resume. Prompt 3's
+  `archive verify` CLI command re-verifies a single archived object's
+  fingerprint on demand, which is a building block for this, not the
+  restore engine itself.
 - Human-review decisions and taxonomy/configuration preservation across
   restore (so re-processing does not re-ask questions the user already
   answered).

@@ -1,14 +1,14 @@
 """Domain layer: framework-free domain models.
 
-Prompt 1 left this package empty. Prompt 2 introduces the first real
-domain concepts -- processing runs (``runs``) and audit events
-(``audit``) -- as the foundation later prompts build on. Source files,
-raw records, master entities, classifications, evidence, and review
-cases are deliberately not modeled yet; see docs/DOMAIN_VOCABULARY.md for
-their intended meaning and docs/PHASE_1_ROADMAP.md for when each arrives.
+Prompt 2 introduced processing runs (``runs``) and audit events
+(``audit``). Prompt 3 adds the source-custody model (``source``):
+source roots, content identity, source observations, and archive
+objects. See docs/DOMAIN_VOCABULARY.md for canonical term definitions
+and docs/PHASE_1_ROADMAP.md for when remaining concepts arrive.
 
 Nothing in this package imports SQL, the file system, or any
 infrastructure concern. Persistence lives in ``data_compass.storage``;
+filesystem/hashing/archiving concerns live in ``data_compass.infra``;
 orchestration lives in ``data_compass.services``.
 """
 
@@ -24,6 +24,15 @@ from data_compass.domain.runs import (
     is_terminal,
     validate_transition,
 )
+from data_compass.domain.source import (
+    ArchiveObject,
+    ArchiveStatus,
+    ContentObject,
+    FileClassification,
+    ObservationOutcome,
+    SourceObservation,
+    SourceRoot,
+)
 
 __all__ = [
     "ProcessingRun",
@@ -35,4 +44,11 @@ __all__ = [
     "validate_transition",
     "AuditEvent",
     "new_audit_event",
+    "SourceRoot",
+    "ContentObject",
+    "SourceObservation",
+    "ArchiveObject",
+    "FileClassification",
+    "ObservationOutcome",
+    "ArchiveStatus",
 ]

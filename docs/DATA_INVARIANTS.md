@@ -126,3 +126,26 @@ or branched on with scattered status-string comparisons. This keeps
 reading one place, not by auditing the whole codebase -- and is expected
 to apply to future lifecycle-bearing concepts (review cases, entity
 resolution decisions) the same way.
+
+## 12. Source files are never modified, moved, or renamed (Prompt 3)
+
+Discovery, fingerprinting, and archival are read-only with respect to
+source files: no rename, move, in-place edit, metadata rewrite, filename
+normalization, timestamp change, or deletion of duplicates. Preservation
+happens exclusively by *copying* bytes into the immutable, content-
+addressed archive (`docs/SOURCE_CUSTODY.md`); the original file, at the
+user's original location, is never touched. This is stronger than
+invariant #1 (which is about not overwriting *derived* representations)
+-- this invariant is about the literal, physical source file on the
+user's disk never being written to at all by Data Compass.
+
+## 13. An archive copy is not "preserved" until it is verified (Prompt 3)
+
+A copy operation returning without an OS-level error is not sufficient
+evidence that a source file has been safely archived. Every archived
+object's fingerprint must be checked against the expected content
+identity before the copy is considered successful
+(`data_compass.infra.archive_store.verify_archive_object`), and a
+destination that already exists but does not match the expected digest
+must be treated as an integrity problem (`ArchiveIntegrityError`), never
+silently overwritten or silently accepted as "close enough."

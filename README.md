@@ -18,8 +18,8 @@ system, engineering system, or general operational ERP. See
 
 ## Current implementation status
 
-**Prompt 2 of 22 — Core domain contracts, run lifecycle, storage
-boundaries, and architecture hardening — complete.**
+**Prompt 3 of 22 — Source discovery, immutable archive, file
+fingerprinting, and source registry — complete.**
 
 Implemented so far: portable configuration, workspace path resolution,
 logging, exception hierarchy, identifier/audit utilities, SQLite storage
@@ -27,17 +27,27 @@ bootstrap with additive migrations, a processing-run domain model with a
 centralized lifecycle state machine, an append-only audit-event
 foundation, a transaction policy, a storage boundary (repositories) over
 SQLite, an application-service layer (`RunService`), database health
-reporting, and a CLI covering `version` / `init` / `status` / `db
-health` / `run create|start|complete|fail|cancel|list|show`. See
-`docs/IMPLEMENTATION_LEDGER.md` for the authoritative, up-to-date status
-and `docs/DOMAIN_VOCABULARY.md` for canonical terminology.
+reporting (Prompt 2); and a full source-custody subsystem (Prompt 3):
+explicit source-root registration with mandatory workspace
+self-ingestion protection, conservative recursive discovery, streaming
+SHA-256 fingerprinting with change-during-observation detection, an
+immutable content-addressed archive with atomic copy/verify/reuse,
+a source registry that separates content identity from source
+occurrence from change history, exact-duplicate detection, a portable
+JSON manifest export, and a CLI covering `version` / `init` / `status` /
+`db health` / `run *` / `source-root *` / `scan` / `registry *` /
+`archive *` / `manifest export`. See `docs/IMPLEMENTATION_LEDGER.md` for
+the authoritative, up-to-date status, `docs/DOMAIN_VOCABULARY.md` for
+canonical terminology, and `docs/SOURCE_CUSTODY.md` for the full source-
+custody design.
 
-**Not yet implemented:** source archive/registry, workbook ingestion,
-schema mapping, cleaning/normalization, entity resolution, taxonomy,
-evidence/provenance, intelligence/confidence scoring, human review
-workflows, and the Phase 2 application. Nothing in this list should be
-assumed to exist yet — see `docs/CAPABILITY_BOUNDARIES.md` for exactly
-what each future subsystem will and will not own.
+**Not yet implemented:** workbook opening/parsing, sheet/header
+inspection, schema mapping, cleaning/normalization, entity resolution,
+taxonomy, evidence/provenance, intelligence/confidence scoring, human
+review workflows, backup/restore, and the Phase 2 application. Nothing
+in this list should be assumed to exist yet — see
+`docs/CAPABILITY_BOUNDARIES.md` for exactly what each future subsystem
+will and will not own.
 
 ## Requirements
 
@@ -82,6 +92,19 @@ data-compass run fail <run_id> --category validation --code E_BAD --message "bad
 data-compass run cancel <run_id>
 data-compass run list [--status running] [--type demo_op] [--limit 50]
 data-compass run show <run_id>       # run details + full audit-event history
+
+# Source custody (Prompt 3): all go through SourceRootService/SourceScanService/ManifestService
+data-compass source-root register --label "Company Drive" --path /path/to/source
+data-compass source-root list [--active-only]
+data-compass source-root show <source_root_id>
+data-compass source-root deactivate|reactivate <source_root_id>
+data-compass scan --source-root <source_root_id> [--no-archive]
+data-compass registry list --source-root <source_root_id> [--history] [--limit 100]
+data-compass registry show <observation_id>
+data-compass registry duplicates [--limit 100]
+data-compass archive list [--status verified]
+data-compass archive verify --content-id <content_id>
+data-compass manifest export --output manifest.json [--include-machine-paths] [--source-root ID]
 ```
 
 Every command accepts `--workspace-root <path>` and `--log-level
@@ -125,10 +148,14 @@ src/data_compass/
   storage/      SQLite persistence bootstrap, migrations, transaction
                 policy, and the run/audit-event repository storage
                 boundary
-  domain/       Processing-run and audit-event domain models
-  services/     RunService application/use-case layer
-  cli/          CLI: version / init / status / db health / run *
-  infra/        (placeholder for Prompt 3+)
+  domain/       Processing-run, audit-event, and source-custody domain
+                models (SourceRoot/ContentObject/SourceObservation/
+                ArchiveObject)
+  services/     RunService, SourceRootService, SourceScanService,
+                ManifestService application/use-case layer
+  cli/          CLI: version / init / status / db health / run * /
+                source-root * / scan / registry * / archive * / manifest *
+  infra/        Fingerprinting, discovery, and immutable archive adapters
 tests/
   unit/         Fast, isolated unit tests
   integration/  End-to-end bootstrap, migration, and portability tests
@@ -202,9 +229,9 @@ an existing `.gitignore` pattern or add one.
 Phase 1 is a fixed 22-prompt implementation plan. Full table:
 `docs/PHASE_1_ROADMAP.md`. High level:
 
-1–2 foundation · 3 source registry · 4–5 workbook profiling · 6–7
-lossless ingestion · 8–9 schema mapping · 10 historical segregation ·
-11–12 cleaning/normalization · 13–15 entity resolution · 16 taxonomy ·
-17 evidence/provenance · 18–19 intelligence/confidence · 20 human review
-· 21 validation/recovery/hardening · 22 final compilation and Phase 2
-handoff.
+1–2 foundation · **3 source registry (complete)** · 4–5 workbook
+profiling · 6–7 lossless ingestion · 8–9 schema mapping · 10 historical
+segregation · 11–12 cleaning/normalization · 13–15 entity resolution ·
+16 taxonomy · 17 evidence/provenance · 18–19 intelligence/confidence ·
+20 human review · 21 validation/recovery/hardening · 22 final
+compilation and Phase 2 handoff.

@@ -44,17 +44,24 @@ src/data_compass/
   storage/      SQLite persistence bootstrap, migrations, transaction
                 policy, and the run/audit-event repository storage
                 boundary
-  domain/       Framework-free domain models: processing runs (runs.py)
-                and audit events (audit.py) as of Prompt 2. Source files,
-                raw records, master entities, etc. remain placeholders
-                for Prompt 3+ (see docs/DOMAIN_VOCABULARY.md).
-  services/     Application/use-case layer: RunService (Prompt 2) is the
-                first real service. Future services (source registry,
-                ingestion, etc.) land here as their prompts arrive.
-  cli/          CLI: init / status / version (Prompt 1) plus run
-                lifecycle and db health commands (Prompt 2)
-  infra/        (placeholder) concrete adapters (files, workbooks,
-                backups, future AI providers) — Prompt 3+
+  domain/       Framework-free domain models: processing runs (runs.py),
+                audit events (audit.py, Prompt 2), and source custody
+                (source.py: SourceRoot/ContentObject/SourceObservation/
+                ArchiveObject, Prompt 3). Raw records, master entities,
+                etc. remain placeholders for Prompt 4+ (see
+                docs/DOMAIN_VOCABULARY.md).
+  services/     Application/use-case layer: RunService (Prompt 2),
+                SourceRootService / SourceScanService / ManifestService
+                (Prompt 3). Future services (ingestion, entity
+                resolution, etc.) land here as their prompts arrive.
+  cli/          CLI: init / status / version (Prompt 1), run lifecycle
+                and db health commands (Prompt 2), source-root / scan /
+                registry / archive / manifest commands (Prompt 3)
+  infra/        Concrete adapters with no persistence of their own:
+                fingerprint.py (streaming SHA-256), discovery.py
+                (recursive filesystem walk), archive_store.py
+                (content-addressed immutable copy) — all Prompt 3.
+                Workbook parsing adapters arrive Prompt 4+.
 ```
 
 The intended dependency direction, now exercised end-to-end by the
@@ -249,12 +256,12 @@ model:
   run.
 - **Deterministic / content-derived** (`deterministic_id(*parts)`): for
   entities that should be recognized as "the same thing" across repeated
-  processing — reserved for future source-file identity (Prompt 3) and
-  similar idempotency-sensitive concepts. Not used by anything in Prompt
-  2 (runs and audit events are both randomly identified), but its
-  canonical-input rule is already documented in
-  `data_compass.identifiers`: the same ordered `parts` tuple and
-  `namespace` always produce the same ID.
+  processing. First real use is Prompt 3's source-custody identity model:
+  `content_id = deterministic_id(algorithm, digest, namespace=...)` and
+  `archive_id = deterministic_id(content_id, namespace=...)` (see
+  `docs/DECISIONS.md` D12) -- the same ordered `parts` tuple and
+  `namespace` always produce the same ID, which is what makes re-scanning
+  identical bytes idempotent without a separate uniqueness check.
 
 Neither identifier kind depends on machine paths, row position, or
 insertion order. Database-local identifiers (auto-increment integers)
@@ -378,7 +385,65 @@ data_compass.cli.main` provides, as of Prompt 2:
 - `run show ID` — a single run plus its full audit-event history.
 
 Every `run`/`db` command goes through `RunService` — see "Service /
-use-case boundary" above. This remains intentionally minimal: it proves
-the Prompt 2 foundation works end-to-end without implementing any real
-source-file or data-processing feature (see `docs/PHASE_1_ROADMAP.md`
+use-case boundary" above.
+
+Prompt 3 adds, all going through `SourceRootService` / `SourceScanService`
+/ `ManifestService` (never storage/SQL directly):
+
+- `source-root register --label L --path P [--metadata JSON]` / `list
+  [--active-only]` / `show ID` / `deactivate ID` / `reactivate ID`.
+- `scan --source-root ID [--no-archive]` — discover, fingerprint,
+  optionally archive, and register everything beneath a source root;
+  returns the run ID and full counters.
+- `registry list --source-root ID [--history] [--limit N]` / `show
+  OBSERVATION_ID` / `duplicates [--limit N]`.
+- `archive list [--status S]` / `verify --content-id ID`.
+- `manifest export --output PATH [--include-machine-paths] [--source-root
+  ID] [--history]`.
+
+See `docs/SOURCE_CUSTODY.md` for the full source-custody design this CLI
+surface sits on top of. Workbook parsing and any real data-processing
+feature remain out of scope until Prompt 4 (see `docs/PHASE_1_ROADMAP.md`
 section 25 "Do not implement yet").
+
+## Source custody subsystem (Prompt 3)
+
+Full design write-up: `docs/SOURCE_CUSTODY.md`. Summary of how it fits
+the existing architecture:
+
+- **Migration:** `0003_source_registry.sql` adds four additive tables
+  (`source_roots`, `content_objects`, `source_observations`,
+  `archive_objects`) with the indexes needed for the expected lookups
+  (root+path, content ID, discovery run, current/historical, archive
+  status, duplicate detection). No raw file bytes are stored in SQLite.
+- **Domain:** `data_compass.domain.source` -- framework-free dataclasses
+  mirroring the Prompt 2 pattern (frozen, no SQL, no I/O).
+- **Infra:** `data_compass.infra.fingerprint` (streaming SHA-256 +
+  change-during-observation detection), `data_compass.infra.discovery`
+  (conservative recursive walk with self-ingestion pruning), and
+  `data_compass.infra.archive_store` (content-addressed, atomic,
+  verifiable immutable archive) -- all framework-free adapters with no
+  persistence of their own.
+- **Storage:** four new repositories
+  (`source_root_repository.py`/`content_repository.py`/
+  `source_observation_repository.py`/`archive_repository.py`), following
+  the same "concrete class, takes an open connection, no transaction
+  management" pattern as `RunRepository`/`AuditEventRepository` (D7).
+- **Services:** `SourceRootService` (registration + mandatory workspace
+  overlap protection), `SourceScanService` (the one orchestrator tying
+  discovery/fingerprint/archive/registry/run/audit together), and
+  `ManifestService` (portable export) -- CLI and any future caller go
+  through these, never storage directly, consistent with the Prompt 2
+  service/use-case boundary.
+- **Identifiers:** first real use of `deterministic_id` (D12) -- content
+  and archive identity are derived from the bytes themselves, not
+  randomly generated, which is what makes re-scanning idempotent.
+- **Runs/audit:** every scan is a `source_scan` processing run (Prompt 2
+  lifecycle), completing with warnings if any isolated file failed, and
+  failing outright only for integrity-threatening problems (D14); exactly
+  one `source_scan_summary` audit event per scan, never one per file
+  (D15).
+
+This subsystem does not open, parse, or interpret the *contents* of any
+file -- see `docs/CAPABILITY_BOUNDARIES.md` "Source archive and
+registry" for the exact boundary with workbook profiling (Prompt 4-5).

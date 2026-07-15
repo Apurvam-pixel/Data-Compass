@@ -221,3 +221,111 @@ detects an actually-interrupted run (reserved for Prompt 21).
 
 **Next prompt:** Phase 1 Prompt 3 of 22 — Source Archive and File
 Registry. Not started.
+
+## Prompt 3 of 22 — Source Discovery, Immutable Archive, File Fingerprinting, and Source Registry
+
+**Status:** COMPLETE
+
+**Date recorded:** 2026-07-15
+
+**Baseline before this prompt:** all 120 Prompt 1/2 tests passing,
+working tree at commit `f0352da`, no confidential data tracked.
+
+**What was built:**
+
+- Additive migration `0003_source_registry.sql`: `source_roots`,
+  `content_objects`, `source_observations`, `archive_objects`, with
+  indexes on every expected lookup (root+relative_path, content_id,
+  discovery_run_id, is_current, archive status, unique
+  (algorithm, digest), unique content_id-per-archive-object). No raw
+  file bytes stored in SQLite.
+- Domain models (`data_compass.domain.source`): `SourceRoot`,
+  `ContentObject`, `SourceObservation`, `ArchiveObject`, plus
+  `FileClassification` / `ObservationOutcome` / `ArchiveStatus` enums —
+  framework-free, mirroring the Prompt 2 dataclass pattern.
+- Infra adapters: `data_compass.infra.fingerprint` (streaming SHA-256,
+  1 MiB chunks, before/after stat comparison to detect
+  change-during-observation, `safe_extension()`);
+  `data_compass.infra.discovery` (conservative `os.walk` with
+  `followlinks=False`, workspace-path pruning, Unicode-safe POSIX
+  relative paths, ignored/candidate/unsupported classification);
+  `data_compass.infra.archive_store` (content-addressed layout,
+  copy-to-temp + verify + atomic `os.replace()`, reuse-if-valid,
+  `ArchiveIntegrityError` on mismatched existing destination).
+- Storage boundary: `SourceRootRepository`, `ContentObjectRepository`
+  (deterministic `get_or_create`), `SourceObservationRepository`
+  (current/historical, `find_duplicate_content_ids`), `ArchiveObjectRepository`
+  — same "concrete class, open connection, no transaction management"
+  pattern as Prompt 2's repositories.
+- Services: `SourceRootService` (registration + mandatory workspace
+  overlap protection — 4 scenarios: identical, ancestor, safely-outside,
+  nested-inside), `SourceScanService` (the one orchestrator: discovery →
+  fingerprint → content identity → archive → registry → run/audit),
+  `ManifestService` (portable JSON export, machine paths excluded by
+  default).
+- Identifier policy: first real use of `deterministic_id` — `content_id`
+  and `archive_id` are derived from the fingerprint/content_id
+  themselves (`docs/DECISIONS.md` D12), making re-scans idempotent by
+  construction.
+- CLI additions: `source-root register|list|show|deactivate|reactivate`,
+  `scan --source-root ID [--no-archive]`, `registry
+  list|show|duplicates`, `archive list|verify`, `manifest export`.
+- 113 new tests (111 Prompt 1/2 tests still pass unmodified except one
+  intentionally updated to assert dynamically against
+  `latest_known_schema_version()` instead of a hardcoded prior version
+  string — 224 total): fingerprinting (known digest, chunked hashing,
+  zero-byte, change-during-observation, different/same-content
+  scenarios), discovery (nested folders, Unicode filenames, ignored/
+  candidate/unsupported classification, excluded-path pruning, symlink
+  handling), archive store (new object, reuse, mismatch → integrity
+  error, corruption detection, missing detection, no leftover temp
+  files), repository-level identity-model scenarios A-E (exact
+  duplicate, same-filename-different-bytes, path-changes-preserves-
+  history, moved/renamed-shares-content, idempotent re-scan),
+  `SourceRootService` workspace-overlap protection (all 4 mandated
+  scenarios) plus registration validation, `SourceScanService`
+  end-to-end (fresh scan, idempotent re-scan, content-change history,
+  rename recognition, isolated-failure warnings, archive-integrity run
+  failure, run/audit integration), `ManifestService` portability, CLI
+  coverage of every new command group, migration tests (fresh database,
+  Prompt 1→2 upgrade, new Prompt 2→3 upgrade, idempotence), and
+  portability tests (same content registers identically under different
+  simulated machine paths; exported manifest and archive paths contain
+  no machine-specific absolute path). All 224 pass via
+  `python -m unittest discover -s tests` (zero third-party dependencies).
+- Documentation: `docs/SOURCE_CUSTODY.md` (new, comprehensive
+  source-custody design doc), `README.md`, `docs/ARCHITECTURE.md`
+  (package layout, identifier policy, CLI, new "Source custody
+  subsystem" section), `docs/DATA_INVARIANTS.md` (#12-#13 added),
+  `docs/DECISIONS.md` (D12-D15 added), `docs/DOMAIN_VOCABULARY.md`
+  (SourceRoot/ContentObject/SourceObservation/ArchiveObject promoted to
+  `[implemented]`), `docs/CAPABILITY_BOUNDARIES.md` (Prompt 3 section
+  marked `[implemented]`), `docs/PORTABILITY_AND_RECOVERY.md` ("What
+  Prompt 3 adds" section), `docs/PHASE_1_ACCEPTANCE_CRITERIA.md` (Prompt
+  3 section added).
+
+**Key decisions:** see `docs/DECISIONS.md` D12 (deterministic content/
+archive IDs), D13 (content-addressed archive layout), D14
+(isolated-file-failure-vs-integrity-failure policy), D15 (one audit
+summary event per scan, not per file).
+
+**Known limitations carried forward:** identical PyPI-access limitation
+as Prompts 1-2 — `ruff`/`mypy`/`pytest` remain uninstalled and unrun; the
+same offline baseline (`py_compile`, `compileall`, AST-based
+unused-import/line-length scan) was re-run against every Prompt 3 file
+(plus a re-scan of the full repository) and passes with 0 issues after
+fixing one genuinely unused import in `manifest_service.py`, one
+over-length line in `cli/main.py`, several over-length lines in a new
+test file, and one pre-existing (Prompt 2) unused import in
+`test_domain_audit.py` discovered during this pass. Change-during-
+observation detection is a best-effort stat comparison (size + mtime
+before/after hashing), not a filesystem-level atomic-read guarantee —
+documented explicitly in `docs/SOURCE_CUSTODY.md` as a known limitation
+of POSIX filesystem semantics, not a false guarantee. Archive
+verification does not recompute every object's hash on every startup by
+design (would not scale); `archive verify` is on-demand, one object at a
+time. Dry-run mode was evaluated and explicitly deferred (not
+implemented) — see Known Limitations in the final Prompt 3 response.
+
+**Next prompt:** Phase 1 Prompt 4 of 22 — Workbook Discovery and
+Structural Profiling, Part 1. Not started.

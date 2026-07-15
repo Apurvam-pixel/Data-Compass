@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unittest
 
-from data_compass.domain.audit import SYSTEM_ACTOR, AuditEvent, new_audit_event
+from data_compass.domain.audit import SYSTEM_ACTOR, new_audit_event
 
 
 class TestNewAuditEvent(unittest.TestCase):
