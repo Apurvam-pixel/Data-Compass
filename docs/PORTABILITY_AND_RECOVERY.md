@@ -76,6 +76,28 @@ backup/restore engine on top of.
   archive-relative paths) is already machine-independent. This is not yet
   a restore mechanism (see below); it is a portable inventory snapshot.
 
+## What Prompt 4 adds
+
+- **Structural profile identity is content-addressed, never path-
+  derived.** `workbook_profile_id`/`worksheet_profile_id` are derived
+  from `content_id` (itself digest-derived, Prompt 3) plus the profiler
+  identity -- never from any filesystem path. The same workbook bytes
+  profiled on two independent "machines" (different workspace roots,
+  different absolute archive paths) resolve to byte-identical profile
+  IDs and identical structural facts -- verified directly in
+  `tests/integration/test_portability.py::TestWorkbookProfilingPortability`.
+- **The structural-profile export is portable by default**, with no
+  opt-in flag needed at all (unlike the Prompt 3 manifest's
+  `include_machine_paths` flag): every field a workbook/worksheet profile
+  export contains is already machine-independent, because a structural
+  profile never captures a machine-specific path or full cell content in
+  the first place. See `data_compass.services.profile_export_service.ProfileExportService`
+  and `docs/WORKBOOK_PROFILING.md` "Portable structural-profile export".
+- **Profiling always reads from the immutable archive**
+  (`source_archive/`, Prompt 3), never from a source root's current
+  location -- so profiling itself can never depend on, or be broken by,
+  a source root's current-machine path changing after a restore.
+
 ## What later prompts must add
 
 - An explicit backup command that copies (or snapshots) the workspace

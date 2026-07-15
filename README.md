@@ -18,8 +18,9 @@ system, engineering system, or general operational ERP. See
 
 ## Current implementation status
 
-**Prompt 3 of 22 — Source discovery, immutable archive, file
-fingerprinting, and source registry — complete.**
+**Prompt 4 of 22 — Workbook discovery and structural profiling (Part 1:
+safe format identification, workbook inventory, sheet metadata, and
+structural boundaries) — complete.**
 
 Implemented so far: portable configuration, workspace path resolution,
 logging, exception hierarchy, identifier/audit utilities, SQLite storage
@@ -27,27 +28,35 @@ bootstrap with additive migrations, a processing-run domain model with a
 centralized lifecycle state machine, an append-only audit-event
 foundation, a transaction policy, a storage boundary (repositories) over
 SQLite, an application-service layer (`RunService`), database health
-reporting (Prompt 2); and a full source-custody subsystem (Prompt 3):
+reporting (Prompt 2); a full source-custody subsystem (Prompt 3):
 explicit source-root registration with mandatory workspace
 self-ingestion protection, conservative recursive discovery, streaming
 SHA-256 fingerprinting with change-during-observation detection, an
 immutable content-addressed archive with atomic copy/verify/reuse,
 a source registry that separates content identity from source
-occurrence from change history, exact-duplicate detection, a portable
-JSON manifest export, and a CLI covering `version` / `init` / `status` /
-`db health` / `run *` / `source-root *` / `scan` / `registry *` /
-`archive *` / `manifest export`. See `docs/IMPLEMENTATION_LEDGER.md` for
-the authoritative, up-to-date status, `docs/DOMAIN_VOCABULARY.md` for
-canonical terminology, and `docs/SOURCE_CUSTODY.md` for the full source-
-custody design.
+occurrence from change history, exact-duplicate detection, and a
+portable JSON manifest export; and a workbook structural-profiling
+subsystem (Prompt 4): safe magic-byte format identification independent
+of file extension, a two-layer ZIP-bomb/resource-exhaustion defense, a
+stdlib-only OOXML structural reader (bounded-memory streaming XML parse,
+never executes macros/formulas/hyperlinks/external links), workbook and
+per-worksheet structural inventory (reported vs. observed dimensions,
+merged ranges, formula/hyperlink/comment counts, hidden rows/columns),
+idempotent re-profiling via deterministic profile identity, bounded
+batch profiling, a portable JSON profile export, and a CLI covering
+`version` / `init` / `status` / `db health` / `run *` / `source-root *` /
+`scan` / `registry *` / `archive *` / `manifest export` / `profile *`.
+See `docs/IMPLEMENTATION_LEDGER.md` for the authoritative, up-to-date
+status, `docs/DOMAIN_VOCABULARY.md` for canonical terminology,
+`docs/SOURCE_CUSTODY.md` for the full source-custody design, and
+`docs/WORKBOOK_PROFILING.md` for the full structural-profiling design.
 
-**Not yet implemented:** workbook opening/parsing, sheet/header
-inspection, schema mapping, cleaning/normalization, entity resolution,
-taxonomy, evidence/provenance, intelligence/confidence scoring, human
-review workflows, backup/restore, and the Phase 2 application. Nothing
-in this list should be assumed to exist yet — see
-`docs/CAPABILITY_BOUNDARIES.md` for exactly what each future subsystem
-will and will not own.
+**Not yet implemented:** raw workbook cell-content ingestion, schema
+mapping, cleaning/normalization, entity resolution, taxonomy,
+evidence/provenance, intelligence/confidence scoring, human review
+workflows, backup/restore, and the Phase 2 application. Nothing in this
+list should be assumed to exist yet — see `docs/CAPABILITY_BOUNDARIES.md`
+for exactly what each future subsystem will and will not own.
 
 ## Requirements
 
@@ -105,6 +114,15 @@ data-compass registry duplicates [--limit 100]
 data-compass archive list [--status verified]
 data-compass archive verify --content-id <content_id>
 data-compass manifest export --output manifest.json [--include-machine-paths] [--source-root ID]
+
+# Workbook structural profiling (Prompt 4): all go through WorkbookProfilingService/ProfileExportService
+data-compass profile content --content-id <content_id>
+data-compass profile pending [--limit 50]
+data-compass profile list [--status parsed] [--limit 100]
+data-compass profile show <workbook_profile_id>
+data-compass profile worksheets <workbook_profile_id>
+data-compass profile warnings <workbook_profile_id>
+data-compass profile export --output profiles.json [--status parsed]
 ```
 
 Every command accepts `--workspace-root <path>` and `--log-level
@@ -148,14 +166,19 @@ src/data_compass/
   storage/      SQLite persistence bootstrap, migrations, transaction
                 policy, and the run/audit-event repository storage
                 boundary
-  domain/       Processing-run, audit-event, and source-custody domain
-                models (SourceRoot/ContentObject/SourceObservation/
-                ArchiveObject)
+  domain/       Processing-run, audit-event, source-custody, and
+                workbook-profile domain models (SourceRoot/ContentObject/
+                SourceObservation/ArchiveObject; WorkbookProfile/
+                WorksheetProfile/ProfileWarning)
   services/     RunService, SourceRootService, SourceScanService,
-                ManifestService application/use-case layer
+                ManifestService, WorkbookProfilingService,
+                ProfileExportService application/use-case layer
   cli/          CLI: version / init / status / db health / run * /
                 source-root * / scan / registry * / archive * / manifest *
+                / profile *
   infra/        Fingerprinting, discovery, and immutable archive adapters
+                (Prompt 3); format detection, ZIP safety, and stdlib-only
+                OOXML structural reader adapters (Prompt 4)
 tests/
   unit/         Fast, isolated unit tests
   integration/  End-to-end bootstrap, migration, and portability tests
@@ -229,9 +252,10 @@ an existing `.gitignore` pattern or add one.
 Phase 1 is a fixed 22-prompt implementation plan. Full table:
 `docs/PHASE_1_ROADMAP.md`. High level:
 
-1–2 foundation · **3 source registry (complete)** · 4–5 workbook
-profiling · 6–7 lossless ingestion · 8–9 schema mapping · 10 historical
-segregation · 11–12 cleaning/normalization · 13–15 entity resolution ·
-16 taxonomy · 17 evidence/provenance · 18–19 intelligence/confidence ·
-20 human review · 21 validation/recovery/hardening · 22 final
-compilation and Phase 2 handoff.
+1–2 foundation · 3 source registry (complete) · **4 workbook structural
+profiling, Part 1 (complete) · 5 workbook profiling, Part 2** · 6–7
+lossless ingestion · 8–9 schema mapping · 10 historical segregation ·
+11–12 cleaning/normalization · 13–15 entity resolution · 16 taxonomy ·
+17 evidence/provenance · 18–19 intelligence/confidence · 20 human
+review · 21 validation/recovery/hardening · 22 final compilation and
+Phase 2 handoff.

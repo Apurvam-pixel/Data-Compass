@@ -265,3 +265,98 @@ arises to answer "what happened to file X specifically," the correct
 place to look is the `source_observations` registry (already indexed by
 `(source_root_id, relative_path)` and by `discovery_run_id`), not the
 audit log.
+
+
+## D16 — OOXML structural reader is stdlib-only (`zipfile` + `xml.etree.ElementTree`), never openpyxl (Prompt 4)
+
+**Decision:** `data_compass.infra.ooxml_reader` parses `.xlsx`/`.xlsm`
+structure using only `zipfile` and `xml.etree.ElementTree` from the
+standard library, deliberately **not** `openpyxl` (or any other
+third-party spreadsheet library), even in sandboxes where such libraries
+happen to be present.
+
+**Why:** Consistent with D2/D3/D4/D5 -- Data Compass must install and run
+with zero runtime dependencies on an arbitrary user machine that may have
+no PyPI access at all (a constraint validated directly in Prompt 1's
+build environment). A third-party library being available in *this*
+development sandbox says nothing about the *deployed* environment. The
+one-time engineering cost of hand-rolling a structural (not full-fidelity)
+OOXML reader is judged worthwhile because Prompt 4 only needs shape
+facts (sheet names, dimensions, counts) -- not full-fidelity cell-value
+reading, formula evaluation, or styling, which is where a library like
+openpyxl earns its complexity. If a future prompt's requirements grow
+enough to need full-fidelity spreadsheet manipulation, that is the point
+to revisit this decision explicitly, not to quietly reach for openpyxl
+because it happened to be convenient in one session's sandbox.
+
+## D17 — Profiler identity extends the deterministic-ID pattern; profiling always replaces, never refuses, a re-profile of the same identity (Prompt 4)
+
+**Decision:** `workbook_profile_id = deterministic_id(content_id,
+profiler_name, profiler_version, namespace="data-compass-workbook-profile")`,
+mirroring D12. `WorkbookProfileRepository.upsert` performs `INSERT ... ON
+CONFLICT (workbook_profile_id) DO UPDATE`, replacing all fields; child
+worksheet-profile/warning rows are replaced wholesale
+(delete-then-reinsert) on every re-profile of the same workbook-profile
+identity, never accumulated or left stale.
+
+**Why:** Profiling immutable, content-addressed bytes with a fixed
+profiler version is a pure function -- the same inputs always produce the
+same structural facts. Refusing a second write (as a plain unique
+constraint without an upsert path would) would make correcting a
+previously `FAILED`/partial profiling attempt require manual deletion;
+silently accumulating duplicate rows would make "what is the current
+structural profile for this content" an ambiguous query. Upsert-replace
+gives both idempotency (same inputs -> same row, by construction, no
+race) and correctability (retry a failed attempt safely) for free. A
+FAILED profile's own explanation lives in `ProfileWarning` rows plus
+`error_count` (see D18), not in row history -- history of profiling
+*attempts* (as distinct from current best-known facts) is the
+processing-run/audit-event trail's job, consistent with the existing
+audit-vs-provenance distinction from Prompt 2.
+
+## D18 — A `FAILED` profile always carries at least one diagnostic warning (Prompt 4)
+
+**Decision:** Whenever `WorkbookProfilingService` resolves a profile's
+status to `ProfileStatus.FAILED` -- whether via an `OoxmlStructuralReadError`
+during actual reading, or via `_status_for_unsupported` classifying an
+`INVALID_ZIP`/`ZIP_NOT_OOXML`/`UNKNOWN` detection result as a failure --
+it records exactly one explanatory `ProfileWarning` and sets
+`error_count = 1`. `UNSUPPORTED`/`BLOCKED_ENCRYPTED`/`DEFERRED` do not
+require an additional warning, since their status value alone is
+self-explanatory (see each status's own docstring in
+`data_compass.domain.profile.ProfileStatus`).
+
+**Why:** `ProfileStatus.FAILED`'s own docstring promises "see
+`error_count` and the associated `ProfileWarning` rows for safe
+diagnostic detail" -- a `FAILED` profile with zero warnings and
+`error_count=0` would silently break that promise, the same class of gap
+as `docs/DATA_INVARIANTS.md` #2 warns against (a record reaching a
+terminal state without an explainable reason). This was caught directly
+by the initial version of the Prompt 4 test suite
+(`tests/unit/test_workbook_profiling_service.py::test_invalid_zip_is_failed`)
+failing against the first implementation, which recorded `FAILED` for an
+unsupported/invalid detection result without an accompanying warning;
+the service was corrected rather than the test weakened.
+
+## D19 — Reported vs. observed worksheet bounds are computed from disjoint sources, never allowed to leak into each other (Prompt 4)
+
+**Decision:** `WorksheetStructure.reported_max_row`/`reported_max_column`
+come *only* from the worksheet XML's `<dimension ref="...">` element.
+`observed_max_row`/`observed_max_column` come *only* from cells that
+actually contain a value, inline string, or formula
+(`<v>`/`<is>`/`<f>` presence) -- never from a bare `<row r="N"/>` element
+with no populated cells, and never from the reported dimension.
+
+**Why:** Real-world producers sometimes leave a stale, overstated
+`<dimension>` after deleting rows/columns without recalculating it, and
+some producers emit empty `<row>` shells (e.g. for formatting) with no
+actual cell data. If "observed" bounds were allowed to inherit from
+either the reported dimension or from empty row shells, the two concepts
+would collapse into each other and "observed" would no longer truthfully
+mean "cells Data Compass actually found data in." This was caught during
+implementation by a failing smoke test (an empty `<row r="3"/>` shell was
+initially allowed to inflate `observed_max_row`); the reader was
+corrected to compute observed bounds strictly from populated cells,
+documented directly in `ooxml_reader.py`'s "row" handling branch and
+exercised by
+`tests/unit/test_ooxml_reader.py::test_observed_bounds_come_only_from_actual_populated_cells`.

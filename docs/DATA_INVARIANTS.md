@@ -149,3 +149,19 @@ identity before the copy is considered successful
 destination that already exists but does not match the expected digest
 must be treated as an integrity problem (`ArchiveIntegrityError`), never
 silently overwritten or silently accepted as "close enough."
+
+## 14. Structural profiling never executes untrusted content, and never captures full cell content (Prompt 4)
+
+A workbook is untrusted input by construction. Structural profiling
+(`data_compass.infra.ooxml_reader`, `data_compass.services.workbook_profiling_service`)
+must never execute embedded macros, evaluate formulas, or follow
+hyperlinks/external references -- only their *presence* is ever recorded
+(a count, never the executed result or the resolved target). No
+persisted structural-profile table may hold a column capable of storing
+arbitrary full cell business content; only counts, bounds, and boolean-
+derived flags are recorded. Every profiling attempt must end in an
+explainable `ProfileStatus` (`docs/WORKBOOK_PROFILING.md` "Profile status
+model"), and a `FAILED` status must always carry at least one diagnostic
+`ProfileWarning` explaining why (see `docs/DECISIONS.md` D18) -- never a
+terminal failure state with no recorded reason, which would violate
+invariant #2 above.

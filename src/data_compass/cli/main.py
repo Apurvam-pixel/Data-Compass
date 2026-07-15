@@ -3,14 +3,17 @@
 Proves the foundation works end-to-end: configuration resolution,
 workspace directory initialization, logging setup, storage bootstrap
 (Prompt 1), processing-run lifecycle management plus database health
-(Prompt 2), and source discovery / immutable archive / file registry
-(Prompt 3). Does not implement any workbook parsing or business-semantic
-ingestion (that begins in later Phase 1 prompts).
+(Prompt 2), source discovery / immutable archive / file registry
+(Prompt 3), and workbook structural profiling (Prompt 4). Does not
+implement any business-semantic ingestion (that begins in later Phase 1
+prompts) and never executes macros/formulas/external links -- profiling
+only ever describes structural shape (see docs/WORKBOOK_PROFILING.md).
 
 All commands go through the service layer
 (``data_compass.services.RunService`` / ``SourceRootService`` /
-``SourceScanService`` / ``ManifestService``) -- never storage/SQL
-directly (see docs/ARCHITECTURE.md "Service/use-case boundary").
+``SourceScanService`` / ``ManifestService`` / ``WorkbookProfilingService``
+/ ``ProfileExportService``) -- never storage/SQL directly (see
+docs/ARCHITECTURE.md "Service/use-case boundary").
 
 Usage:
     data-compass init                 # resolve config, create workspace dirs, bootstrap DB
@@ -42,6 +45,14 @@ Usage:
 
     data-compass manifest export --output PATH [--include-machine-paths]
                                   [--source-root ID] [--history]
+
+    data-compass profile content --content-id ID
+    data-compass profile pending [--limit N]
+    data-compass profile list [--status S] [--limit N]
+    data-compass profile show WORKBOOK_PROFILE_ID
+    data-compass profile worksheets WORKBOOK_PROFILE_ID
+    data-compass profile warnings WORKBOOK_PROFILE_ID
+    data-compass profile export --output PATH [--status S]
 """
 
 from __future__ import annotations
@@ -54,15 +65,24 @@ from typing import Any
 
 from data_compass import __version__
 from data_compass.config import load_config
-from data_compass.domain import ArchiveStatus, FailureCategory, RunStatus
+from data_compass.domain import ArchiveStatus, FailureCategory, ProfileStatus, RunStatus
 from data_compass.exceptions import DataCompassError
 from data_compass.infra.archive_store import verify_archive_object
 from data_compass.logging import configure_logging, get_logger
-from data_compass.services import ManifestService, RunService, SourceRootService, SourceScanService
+from data_compass.services import (
+    ManifestService,
+    ProfileExportService,
+    RunService,
+    SourceRootService,
+    SourceScanService,
+    WorkbookProfilingService,
+)
 from data_compass.storage import (
     ArchiveObjectRepository,
     ContentObjectRepository,
+    ProfileWarningRepository,
     SourceObservationRepository,
+    WorksheetProfileRepository,
     bootstrap_database,
     database_health,
     database_status,
@@ -105,6 +125,7 @@ def _build_parser() -> argparse.ArgumentParser:
     _build_registry_parser(subparsers)
     _build_archive_parser(subparsers)
     _build_manifest_parser(subparsers)
+    _build_profile_parser(subparsers)
 
     return parser
 
@@ -263,6 +284,50 @@ def _build_manifest_parser(subparsers: Any) -> None:
     )
 
 
+def _build_profile_parser(subparsers: Any) -> None:
+    profile_parser = subparsers.add_parser(
+        "profile", help="Workbook structural profiling commands (Prompt 4)."
+    )
+    profile_sub = profile_parser.add_subparsers(dest="profile_command", required=True)
+
+    profile_content = profile_sub.add_parser(
+        "content", help="Structurally profile a single archived content object."
+    )
+    profile_content.add_argument("--content-id", dest="content_id", required=True)
+
+    profile_pending = profile_sub.add_parser(
+        "pending", help="Profile a bounded batch of not-yet-profiled archived content."
+    )
+    profile_pending.add_argument("--limit", type=int, default=50)
+
+    profile_list = profile_sub.add_parser("list", help="List workbook profiles.")
+    profile_list.add_argument("--status", default=None, choices=[s.value for s in ProfileStatus])
+    profile_list.add_argument("--limit", type=int, default=100)
+
+    profile_show = profile_sub.add_parser(
+        "show", help="Show a single workbook profile, its worksheets, and its warnings."
+    )
+    profile_show.add_argument("workbook_profile_id")
+
+    profile_worksheets = profile_sub.add_parser(
+        "worksheets", help="List worksheet profiles for a workbook profile."
+    )
+    profile_worksheets.add_argument("workbook_profile_id")
+
+    profile_warnings = profile_sub.add_parser(
+        "warnings", help="List diagnostic warnings for a workbook profile."
+    )
+    profile_warnings.add_argument("workbook_profile_id")
+
+    profile_export = profile_sub.add_parser(
+        "export", help="Export the portable structural-profile registry as JSON."
+    )
+    profile_export.add_argument("--output", required=True, help="Destination JSON file path.")
+    profile_export.add_argument(
+        "--status", default=None, choices=[s.value for s in ProfileStatus]
+    )
+
+
 def _parse_json_object(raw: str | None, *, flag_name: str) -> dict[str, Any]:
     if raw is None:
         return {}
@@ -360,6 +425,74 @@ def _archive_object_to_dict(archive: Any) -> dict[str, Any]:
         "last_verified_at": (
             archive.last_verified_at.isoformat() if archive.last_verified_at else None
         ),
+    }
+
+
+def _workbook_profile_to_dict(profile: Any) -> dict[str, Any]:
+    return {
+        "workbook_profile_id": profile.workbook_profile_id,
+        "content_id": profile.content_id,
+        "profiler_name": profile.profiler_name,
+        "profiler_version": profile.profiler_version,
+        "declared_extension": profile.declared_extension,
+        "detected_format": profile.detected_format.value,
+        "extension_format_agree": profile.extension_format_agree,
+        "status": profile.status.value,
+        "reader_backend": profile.reader_backend,
+        "sheet_count": profile.sheet_count,
+        "visible_sheet_count": profile.visible_sheet_count,
+        "hidden_sheet_count": profile.hidden_sheet_count,
+        "very_hidden_sheet_count": profile.very_hidden_sheet_count,
+        "defined_name_count": profile.defined_name_count,
+        "external_link_count": profile.external_link_count,
+        "has_macros": profile.has_macros,
+        "workbook_protected": profile.workbook_protected,
+        "calc_mode": profile.calc_mode,
+        "date_system": profile.date_system,
+        "warning_count": profile.warning_count,
+        "error_count": profile.error_count,
+        "profiling_run_id": profile.profiling_run_id,
+        "profiled_at": profile.profiled_at.isoformat(),
+        "metadata": profile.metadata,
+    }
+
+
+def _worksheet_profile_to_dict(sheet: Any) -> dict[str, Any]:
+    return {
+        "worksheet_profile_id": sheet.worksheet_profile_id,
+        "workbook_profile_id": sheet.workbook_profile_id,
+        "sheet_index": sheet.sheet_index,
+        "sheet_name": sheet.sheet_name,
+        "visibility": sheet.visibility.value,
+        "internal_sheet_ref": sheet.internal_sheet_ref,
+        "reported_dimension": sheet.reported_dimension,
+        "reported_max_row": sheet.reported_max_row,
+        "reported_max_column": sheet.reported_max_column,
+        "observed_max_row": sheet.observed_max_row,
+        "observed_max_column": sheet.observed_max_column,
+        "is_empty": sheet.is_empty,
+        "non_empty_cell_count": sheet.non_empty_cell_count,
+        "populated_row_count": sheet.populated_row_count,
+        "merged_range_count": sheet.merged_range_count,
+        "formula_cell_count": sheet.formula_cell_count,
+        "hyperlink_count": sheet.hyperlink_count,
+        "comment_count": sheet.comment_count,
+        "hidden_row_count": sheet.hidden_row_count,
+        "hidden_column_count": sheet.hidden_column_count,
+        "warning_count": sheet.warning_count,
+        "is_complete": sheet.is_complete,
+    }
+
+
+def _profile_warning_to_dict(warning: Any) -> dict[str, Any]:
+    return {
+        "warning_id": warning.warning_id,
+        "workbook_profile_id": warning.workbook_profile_id,
+        "worksheet_profile_id": warning.worksheet_profile_id,
+        "code": warning.code,
+        "message": warning.message,
+        "context": warning.context,
+        "occurred_at": warning.occurred_at.isoformat(),
     }
 
 
@@ -745,6 +878,116 @@ def cmd_manifest_export(
     return 0
 
 
+def cmd_profile_content(
+    args: argparse.Namespace, workspace_root: str | None, log_level: str | None
+) -> int:
+    config = load_config(workspace_root=workspace_root, log_level=log_level)
+    configure_logging(config.log_level, workspace_root=config.workspace_root)
+    layout = config.workspace
+    svc = WorkbookProfilingService(layout.database_file, layout)
+    profile = svc.profile_content(args.content_id)
+    print(json.dumps(_workbook_profile_to_dict(profile), indent=2, default=str))
+    return 0
+
+
+def cmd_profile_pending(
+    args: argparse.Namespace, workspace_root: str | None, log_level: str | None
+) -> int:
+    config = load_config(workspace_root=workspace_root, log_level=log_level)
+    configure_logging(config.log_level, workspace_root=config.workspace_root)
+    layout = config.workspace
+    svc = WorkbookProfilingService(layout.database_file, layout)
+    result = svc.profile_pending(limit=args.limit)
+    print(
+        json.dumps(
+            {
+                "run_id": result.run_id,
+                "counters": result.counters,
+                "workbook_profile_ids": list(result.workbook_profile_ids),
+            },
+            indent=2,
+            default=str,
+        )
+    )
+    return 0
+
+
+def cmd_profile_list(
+    args: argparse.Namespace, workspace_root: str | None, log_level: str | None
+) -> int:
+    config = load_config(workspace_root=workspace_root, log_level=log_level)
+    configure_logging(config.log_level, workspace_root=None)
+    layout = config.workspace
+    svc = WorkbookProfilingService(layout.database_file, layout)
+    status = ProfileStatus(args.status) if args.status else None
+    profiles = svc.list_profiles(status=status, limit=args.limit)
+    print(json.dumps([_workbook_profile_to_dict(p) for p in profiles], indent=2, default=str))
+    return 0
+
+
+def cmd_profile_show(
+    args: argparse.Namespace, workspace_root: str | None, log_level: str | None
+) -> int:
+    config = load_config(workspace_root=workspace_root, log_level=log_level)
+    configure_logging(config.log_level, workspace_root=None)
+    layout = config.workspace
+    svc = WorkbookProfilingService(layout.database_file, layout)
+    profile = svc.get_profile(args.workbook_profile_id)
+    worksheets = svc.list_worksheets(args.workbook_profile_id)
+    warnings = svc.list_warnings(args.workbook_profile_id)
+    report = {
+        "workbook_profile": _workbook_profile_to_dict(profile),
+        "worksheets": [_worksheet_profile_to_dict(s) for s in worksheets],
+        "warnings": [_profile_warning_to_dict(w) for w in warnings],
+    }
+    print(json.dumps(report, indent=2, default=str))
+    return 0
+
+
+def cmd_profile_worksheets(
+    args: argparse.Namespace, workspace_root: str | None, log_level: str | None
+) -> int:
+    config = load_config(workspace_root=workspace_root, log_level=log_level)
+    configure_logging(config.log_level, workspace_root=None)
+    layout = config.workspace
+    conn = get_connection(layout.database_file)
+    try:
+        repo = WorksheetProfileRepository()
+        sheets = repo.list_by_workbook(conn, args.workbook_profile_id)
+        print(json.dumps([_worksheet_profile_to_dict(s) for s in sheets], indent=2, default=str))
+    finally:
+        conn.close()
+    return 0
+
+
+def cmd_profile_warnings(
+    args: argparse.Namespace, workspace_root: str | None, log_level: str | None
+) -> int:
+    config = load_config(workspace_root=workspace_root, log_level=log_level)
+    configure_logging(config.log_level, workspace_root=None)
+    layout = config.workspace
+    conn = get_connection(layout.database_file)
+    try:
+        repo = ProfileWarningRepository()
+        warnings = repo.list_by_workbook(conn, args.workbook_profile_id)
+        print(json.dumps([_profile_warning_to_dict(w) for w in warnings], indent=2, default=str))
+    finally:
+        conn.close()
+    return 0
+
+
+def cmd_profile_export(
+    args: argparse.Namespace, workspace_root: str | None, log_level: str | None
+) -> int:
+    config = load_config(workspace_root=workspace_root, log_level=log_level)
+    configure_logging(config.log_level, workspace_root=None)
+    layout = config.workspace
+    svc = ProfileExportService(layout.database_file)
+    destination = svc.export_to_file(Path(args.output), status=args.status)
+    print(f"Profile export written to {destination}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -819,6 +1062,21 @@ def main(argv: list[str] | None = None) -> int:
             handler = handlers.get(args.manifest_command)
             if handler is None:
                 parser.error(f"Unknown manifest command: {args.manifest_command}")
+                return 2
+            return handler(args, args.workspace_root, args.log_level)
+        if args.command == "profile":
+            handlers = {
+                "content": cmd_profile_content,
+                "pending": cmd_profile_pending,
+                "list": cmd_profile_list,
+                "show": cmd_profile_show,
+                "worksheets": cmd_profile_worksheets,
+                "warnings": cmd_profile_warnings,
+                "export": cmd_profile_export,
+            }
+            handler = handlers.get(args.profile_command)
+            if handler is None:
+                parser.error(f"Unknown profile command: {args.profile_command}")
                 return 2
             return handler(args, args.workspace_root, args.log_level)
         parser.error(f"Unknown command: {args.command}")

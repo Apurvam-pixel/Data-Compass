@@ -42,26 +42,34 @@ src/data_compass/
   exceptions/   Exception hierarchy
   identifiers/  Stable ID + audit timestamp utilities + UTC parsing
   storage/      SQLite persistence bootstrap, migrations, transaction
-                policy, and the run/audit-event repository storage
-                boundary
+                policy, and the run/audit-event/source-custody/
+                workbook-profiling repository storage boundary
   domain/       Framework-free domain models: processing runs (runs.py),
-                audit events (audit.py, Prompt 2), and source custody
+                audit events (audit.py, Prompt 2), source custody
                 (source.py: SourceRoot/ContentObject/SourceObservation/
-                ArchiveObject, Prompt 3). Raw records, master entities,
-                etc. remain placeholders for Prompt 4+ (see
+                ArchiveObject, Prompt 3), and structural profiling
+                (profile.py: DetectedFormat/ProfileStatus/
+                SheetVisibility/ProfileWarning/WorkbookProfile/
+                WorksheetProfile, Prompt 4). Raw records, master
+                entities, etc. remain placeholders for Prompt 6+ (see
                 docs/DOMAIN_VOCABULARY.md).
   services/     Application/use-case layer: RunService (Prompt 2),
                 SourceRootService / SourceScanService / ManifestService
-                (Prompt 3). Future services (ingestion, entity
+                (Prompt 3), WorkbookProfilingService / ProfileExportService
+                (Prompt 4). Future services (ingestion, entity
                 resolution, etc.) land here as their prompts arrive.
   cli/          CLI: init / status / version (Prompt 1), run lifecycle
                 and db health commands (Prompt 2), source-root / scan /
-                registry / archive / manifest commands (Prompt 3)
+                registry / archive / manifest commands (Prompt 3),
+                profile commands (Prompt 4)
   infra/        Concrete adapters with no persistence of their own:
                 fingerprint.py (streaming SHA-256), discovery.py
                 (recursive filesystem walk), archive_store.py
-                (content-addressed immutable copy) — all Prompt 3.
-                Workbook parsing adapters arrive Prompt 4+.
+                (content-addressed immutable copy) — Prompt 3;
+                zip_safety.py (ZIP-bomb/resource-exhaustion defense),
+                format_detection.py (physical format identification),
+                ooxml_reader.py (stdlib-only structural reader) —
+                Prompt 4.
 ```
 
 The intended dependency direction, now exercised end-to-end by the
@@ -77,9 +85,10 @@ cli  ->  services  ->  domain
 ```
 
 `config`, `logging`, `exceptions`, and `identifiers` are cross-cutting
-foundations every layer above may depend on. `infra` remains an empty
-placeholder for adapters that don't yet exist (file system scanning,
-workbook parsing, etc. — Prompt 3+).
+foundations every layer above may depend on. `infra` now holds real
+adapters for file-system scanning/archiving (Prompt 3) and workbook
+structural reading (Prompt 4); raw ingestion, schema mapping, and later
+layers remain placeholders (Prompt 6+).
 
 ## Conceptual layers for Phase 1 (full roadmap)
 
@@ -402,9 +411,26 @@ Prompt 3 adds, all going through `SourceRootService` / `SourceScanService`
   ID] [--history]`.
 
 See `docs/SOURCE_CUSTODY.md` for the full source-custody design this CLI
-surface sits on top of. Workbook parsing and any real data-processing
-feature remain out of scope until Prompt 4 (see `docs/PHASE_1_ROADMAP.md`
-section 25 "Do not implement yet").
+surface sits on top of.
+
+Prompt 4 adds, all going through `WorkbookProfilingService` /
+`ProfileExportService` (never storage/SQL directly):
+
+- `profile content --content-id ID` — structurally profile a single
+  archived content object.
+- `profile pending [--limit N]` — profile a bounded batch of
+  not-yet-profiled archived content.
+- `profile list [--status S] [--limit N]` — list workbook profiles.
+- `profile show WORKBOOK_PROFILE_ID` — a workbook profile plus its
+  worksheets and warnings.
+- `profile worksheets WORKBOOK_PROFILE_ID` / `profile warnings
+  WORKBOOK_PROFILE_ID` — inspect just one facet.
+- `profile export --output PATH [--status S]` — portable JSON export of
+  the structural-profiling registry.
+
+See `docs/WORKBOOK_PROFILING.md` for the full design. Raw ingestion and
+any real data-processing feature remain out of scope until Prompt 6 (see
+`docs/PHASE_1_ROADMAP.md`).
 
 ## Source custody subsystem (Prompt 3)
 
@@ -447,3 +473,53 @@ the existing architecture:
 This subsystem does not open, parse, or interpret the *contents* of any
 file -- see `docs/CAPABILITY_BOUNDARIES.md` "Source archive and
 registry" for the exact boundary with workbook profiling (Prompt 4-5).
+
+## Workbook structural profiling subsystem (Prompt 4)
+
+Full design write-up: `docs/WORKBOOK_PROFILING.md`. Summary of how it
+fits the existing architecture:
+
+- **Migration:** `0004_workbook_profiles.sql` adds three additive tables
+  (`workbook_profiles`, `worksheet_profiles`, `profile_warnings`) with a
+  unique index on `(content_id, profiler_name, profiler_version)` (the
+  identity/idempotency guarantee) and the indexes needed for status/run/
+  content lookups. No cell business content is stored in any of these
+  tables.
+- **Domain:** `data_compass.domain.profile` -- framework-free dataclasses/
+  enums (`DetectedFormat`, `ProfileStatus`, `SheetVisibility`,
+  `ProfileWarning`, `WorkbookProfile`, `WorksheetProfile`), mirroring the
+  Prompt 2/3 pattern.
+- **Infra:** `data_compass.infra.zip_safety` (declared-size pre-check +
+  bounded-read wrapper -- ZIP-bomb/resource-exhaustion defense),
+  `data_compass.infra.format_detection` (physical format identification
+  independent of declared extension), `data_compass.infra.ooxml_reader`
+  (stdlib-only structural reader -- `zipfile` + `xml.etree.ElementTree`,
+  never openpyxl, see D16) -- all framework-free adapters returning plain
+  data, no persistence of their own.
+- **Storage:** three new repositories
+  (`workbook_profile_repository.py`/`worksheet_profile_repository.py`/
+  `profile_warning_repository.py`), following the same "concrete class,
+  takes an open connection, no transaction management" pattern as the
+  Prompt 2/3 repositories (D7). Re-profiling the same identity upserts
+  the workbook-profile row and wholesale-replaces its child worksheet/
+  warning rows (D17).
+- **Services:** `WorkbookProfilingService` (single-content and bounded-
+  batch profiling orchestration, status mapping per format category) and
+  `ProfileExportService` (portable JSON export, mirroring
+  `ManifestService`'s pagination discipline) -- CLI and any future caller
+  go through these, never storage directly.
+- **Identifiers:** `workbook_profile_id`/`worksheet_profile_id` extend
+  the deterministic-ID pattern (D12) to profiler identity (D17), making
+  re-profiling idempotent by construction.
+- **Runs/audit:** every `profile content` call is a `workbook_profiling`
+  processing run; every `profile pending` batch is a
+  `workbook_profiling_batch` run. One bad/unsupported workbook never
+  aborts the rest of a batch, mirroring the Prompt 3 isolated-failure
+  policy (D14).
+
+This subsystem always reads from the Prompt 3 immutable archive, never
+from a source root's current location, and never executes macros,
+evaluates formulas, or follows hyperlinks/external references -- see
+`docs/DATA_INVARIANTS.md` #14 and `docs/CAPABILITY_BOUNDARIES.md`
+"Workbook profiling" for the exact boundary with raw ingestion and
+schema mapping (Prompts 6-9).

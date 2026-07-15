@@ -66,6 +66,24 @@ class TestFreshDatabaseMigration(unittest.TestCase):
             finally:
                 conn.close()
 
+    def test_fresh_database_has_workbook_profiling_tables(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_file = Path(tmp) / "db" / "data_compass.db"
+            conn = bootstrap_database(db_file)
+            try:
+                tables = {
+                    row["name"]
+                    for row in conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table';"
+                    ).fetchall()
+                }
+                self.assertIn("workbook_profiles", tables)
+                self.assertIn("worksheet_profiles", tables)
+                self.assertIn("profile_warnings", tables)
+                self.assertIn("0004_workbook_profiles", applied_migrations(conn))
+            finally:
+                conn.close()
+
 
 class TestPromptOneToPromptTwoUpgrade(unittest.TestCase):
     """Simulates a workspace created under Prompt 1 (only migration 0001
@@ -99,11 +117,15 @@ class TestPromptOneToPromptTwoUpgrade(unittest.TestCase):
                 }
                 self.assertNotIn("processing_runs", tables_before)
 
-                # Now run the real upgrade path.
+                # Now run the real upgrade path. Compare against every
+                # migration bundled after 0001, not a hardcoded list --
+                # this must keep passing as later prompts add more
+                # migrations (see docs/DECISIONS.md schema-evolution
+                # policy), rather than silently going stale like a
+                # hardcoded version string would.
                 newly_applied = apply_migrations(conn)
-                self.assertEqual(
-                    newly_applied, ["0002_processing_runs", "0003_source_registry"]
-                )
+                expected_upgrade_path = [v for v, _ in _migration_files() if v != "0001_initial"]
+                self.assertEqual(newly_applied, expected_upgrade_path)
 
                 tables_after = {
                     row["name"]
@@ -119,9 +141,96 @@ class TestPromptOneToPromptTwoUpgrade(unittest.TestCase):
                 # untouched -- additive migration, not a rewrite.
                 self.assertIn("workspace_info", tables_after)
                 applied = applied_migrations(conn)
+                expected_all = {v for v, _ in _migration_files()}
+                self.assertEqual(applied, expected_all)
+            finally:
+                conn.close()
+
+
+class TestPromptThreeToPromptFourUpgrade(unittest.TestCase):
+    """Simulates a workspace created under Prompt 3 (migrations 0001-0003
+    applied, but not 0004) and verifies it upgrades safely and
+    additively to include the workbook/worksheet structural-profiling
+    tables, without touching any pre-existing source-custody data."""
+
+    def test_prompt3_workspace_upgrades_to_prompt4_schema(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_file = Path(tmp) / "db" / "data_compass.db"
+            conn = get_connection(db_file)
+            try:
+                migrations = _migration_files()
+                versions_and_sql = migrations[:3]
+                self.assertEqual(
+                    [v for v, _ in versions_and_sql],
+                    ["0001_initial", "0002_processing_runs", "0003_source_registry"],
+                )
+
+                for version, sql_text in versions_and_sql:
+                    conn.executescript(sql_text)
+                    conn.execute(
+                        "INSERT INTO schema_migrations (version, applied_at, description) "
+                        "VALUES (?, ?, ?);",
+                        (version, "2026-01-01T00:00:00+00:00", "simulated Prompt 3 state"),
+                    )
+                conn.commit()
+
+                # Insert a real content object under the simulated Prompt-3
+                # schema, to prove Prompt 3 data survives the Prompt 4
+                # upgrade untouched (additive migration, never a rewrite).
+                conn.execute(
+                    "INSERT INTO content_objects "
+                    "(content_id, algorithm, digest, size_bytes, first_seen_at) "
+                    "VALUES (?, ?, ?, ?, ?);",
+                    (
+                        "simulated-content-id",
+                        "sha256",
+                        "deadbeef" * 8,
+                        1234,
+                        "2026-01-01T00:00:00+00:00",
+                    ),
+                )
+                conn.commit()
+
+                tables_before = {
+                    row["name"]
+                    for row in conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table';"
+                    ).fetchall()
+                }
+                self.assertNotIn("workbook_profiles", tables_before)
+                self.assertNotIn("worksheet_profiles", tables_before)
+                self.assertNotIn("profile_warnings", tables_before)
+
+                newly_applied = apply_migrations(conn)
+                self.assertEqual(newly_applied, ["0004_workbook_profiles"])
+
+                tables_after = {
+                    row["name"]
+                    for row in conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table';"
+                    ).fetchall()
+                }
+                for table in ("workbook_profiles", "worksheet_profiles", "profile_warnings"):
+                    self.assertIn(table, tables_after)
+
+                # The pre-existing Prompt 3 content row must survive untouched.
+                surviving_content = conn.execute(
+                    "SELECT algorithm, size_bytes FROM content_objects WHERE content_id = ?;",
+                    ("simulated-content-id",),
+                ).fetchone()
+                self.assertIsNotNone(surviving_content)
+                self.assertEqual(surviving_content["algorithm"], "sha256")
+                self.assertEqual(surviving_content["size_bytes"], 1234)
+
+                applied = applied_migrations(conn)
                 self.assertEqual(
                     applied,
-                    {"0001_initial", "0002_processing_runs", "0003_source_registry"},
+                    {
+                        "0001_initial",
+                        "0002_processing_runs",
+                        "0003_source_registry",
+                        "0004_workbook_profiles",
+                    },
                 )
             finally:
                 conn.close()
@@ -188,7 +297,11 @@ class TestPromptTwoToPromptThreeUpgrade(unittest.TestCase):
                 self.assertNotIn("archive_objects", tables_before)
 
                 newly_applied = apply_migrations(conn)
-                self.assertEqual(newly_applied, ["0003_source_registry"])
+                expected_upgrade_path = [
+                    v for v, _ in _migration_files()
+                    if v not in ("0001_initial", "0002_processing_runs")
+                ]
+                self.assertEqual(newly_applied, expected_upgrade_path)
 
                 tables_after = {
                     row["name"]
@@ -214,10 +327,8 @@ class TestPromptTwoToPromptThreeUpgrade(unittest.TestCase):
                 self.assertEqual(surviving_run["status"], "completed")
 
                 applied = applied_migrations(conn)
-                self.assertEqual(
-                    applied,
-                    {"0001_initial", "0002_processing_runs", "0003_source_registry"},
-                )
+                expected_all = {v for v, _ in _migration_files()}
+                self.assertEqual(applied, expected_all)
             finally:
                 conn.close()
 

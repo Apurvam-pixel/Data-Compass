@@ -329,3 +329,121 @@ implemented) — see Known Limitations in the final Prompt 3 response.
 
 **Next prompt:** Phase 1 Prompt 4 of 22 — Workbook Discovery and
 Structural Profiling, Part 1. Not started.
+
+## Prompt 4 of 22 — Workbook Discovery and Structural Profiling, Part 1 (Safe Format Identification, Workbook Inventory, Sheet Metadata, and Structural Boundaries)
+
+**Status:** COMPLETE
+
+**Date recorded:** 2026-07-15
+
+**Baseline before this prompt:** all 224 Prompt 1/2/3 tests passing,
+working tree at commit `a55780c`, no confidential data tracked.
+
+**What was built:**
+
+- Additive migration `0004_workbook_profiles.sql`: `workbook_profiles`,
+  `worksheet_profiles`, `profile_warnings`, with a unique index on
+  `(content_id, profiler_name, profiler_version)` enforcing profiler
+  identity/idempotency, plus indexes for status/run/content lookups. No
+  cell business content stored in any of these tables.
+- Domain models (`data_compass.domain.profile`): `DetectedFormat`,
+  `ProfileStatus`, `SheetVisibility` enums; `ProfileWarning`,
+  `WorkbookProfile`, `WorksheetProfile` frozen dataclasses —
+  framework-free, mirroring the Prompt 2/3 pattern.
+- Infra adapters: `data_compass.infra.zip_safety` (declared-size
+  central-directory pre-check + `BoundedReader` actual-bytes-read
+  wrapper — a two-layer ZIP-bomb/resource-exhaustion defense);
+  `data_compass.infra.format_detection` (magic-byte/ZIP-signature
+  identification independent of declared file extension; OLE/CFB vs.
+  OOXML disambiguation; CSV/delimited-text recognition);
+  `data_compass.infra.ooxml_reader` (stdlib-only — `zipfile` +
+  `xml.etree.ElementTree`, never openpyxl — bounded-memory streaming
+  structural reader producing `WorkbookStructure`/`WorksheetStructure`;
+  reported vs. observed worksheet dimensions computed from strictly
+  disjoint sources; per-sheet failure isolation; no macro execution, no
+  formula evaluation, no hyperlink/external-link following).
+- Storage: `workbook_profile_repository.py` (deterministic
+  `workbook_profile_id`, `upsert()`), `worksheet_profile_repository.py`
+  and `profile_warning_repository.py` (`replace_all_for_workbook()`
+  delete-then-reinsert on re-profile) — same "concrete class, open
+  connection, no transaction management" pattern as Prompt 2/3
+  repositories.
+- Services: `WorkbookProfilingService` (`profile_content()` single-item
+  and `profile_pending(limit=...)` bounded-batch orchestration, status
+  mapping per detected format, isolated per-item failure handling so one
+  bad workbook never aborts a batch) and `ProfileExportService`
+  (portable JSON export, mirroring `ManifestService`'s pagination
+  discipline). Both wired into `RunService`/audit events
+  (`workbook_profiling`/`workbook_profiling_batch` run types;
+  `workbook_profiled`/`workbook_profiling_batch_summary` audit events).
+- CLI: `profile content|pending|list|show|worksheets|warnings|export`,
+  all going through the two services above, never storage directly.
+- Test fixtures: `tests/fixtures/ooxml_builder.py` — a synthetic OOXML
+  workbook-bytes builder (sheets, macros, defined names, external
+  references, protection, hidden rows/columns, merged ranges) plus
+  malformed-ZIP/OLE-signature/CSV/ZIP-bomb-like byte builders, so no
+  real `.xlsx` binary fixture files are checked into the repository.
+- 95 new tests (301 unit + 18 integration = 319 total, up from 224):
+  ZIP safety (declared-size pre-check, bounded-read enforcement), format
+  detection (valid OOXML, extension mismatches, malformed/unsupported
+  input, ZIP-safety integration, extension normalization), the OOXML
+  reader (workbook inventory, worksheet structural inventory including
+  the reported-vs-observed dimension fix, safe failure handling,
+  ZIP-safety enforcement during read), the three profile repositories
+  (identity/idempotency, CRUD, cross-table warning scoping), the
+  profiling service (end-to-end single-content profiling, status mapping
+  per format category, idempotent re-profiling, bounded batch
+  profiling — including the real `FAILED`-status warning-count bug this
+  suite caught and the fix confirmed by re-running afterward), the
+  export service, full CLI integration, and portability (identical
+  profiling results across simulated machine paths; profile export
+  excludes machine-specific paths). Pre-existing Prompt 1→2 and Prompt
+  2→3 migration tests were updated to compare against
+  `_migration_files()` dynamically rather than hardcoded literal lists,
+  so they remain accurate now that a fourth migration exists. All 319
+  pass via `python -m unittest discover -s tests` (zero third-party
+  dependencies, run in batched module groups to stay under the sandbox's
+  command timeout).
+- Documentation: `docs/WORKBOOK_PROFILING.md` (new, comprehensive
+  structural-profiling design doc), `README.md`, `docs/ARCHITECTURE.md`
+  (package layout, CLI section, new "Workbook structural profiling
+  subsystem" section), `docs/DATA_INVARIANTS.md` (#14 added),
+  `docs/DECISIONS.md` (D16-D19 added), `docs/DOMAIN_VOCABULARY.md`
+  (Workbook profile/Worksheet profile/Profile warning promoted to
+  `[implemented, Prompt 4]`), `docs/CAPABILITY_BOUNDARIES.md` (Prompt 4
+  section marked `[Prompt 4 implemented]`),
+  `docs/PORTABILITY_AND_RECOVERY.md` ("What Prompt 4 adds" section),
+  `docs/PHASE_1_ACCEPTANCE_CRITERIA.md` (Prompt 4 section added, 54
+  items).
+
+**Key decisions:** see `docs/DECISIONS.md` D16 (OOXML reader is
+stdlib-only, never openpyxl), D17 (profiler identity extends the
+deterministic-ID pattern; upsert-replace re-profiling semantics), D18 (a
+FAILED profile always carries at least one diagnostic warning — a real
+bug the test suite caught and this prompt fixed), D19 (reported vs.
+observed worksheet bounds are computed from disjoint sources — a real
+bug caught during development and fixed before any test was written
+against it).
+
+**Known limitations carried forward:** identical PyPI-access limitation
+as Prompts 1-3 — `ruff`/`mypy`/`pytest` remain uninstalled and unrun; the
+same offline baseline (`py_compile`, `compileall`, AST-based
+unused-import/line-length scan) was re-run against every Prompt 4 file
+plus a full-repository re-scan. CSV/delimited-text files are recognized
+but explicitly deferred (`ProfileStatus.DEFERRED`), not profiled, per
+`docs/WORKBOOK_PROFILING.md` "CSV policy". Legacy `.xls` (OLE/CFB) is
+recognized but explicitly unsupported (`ProfileStatus.UNSUPPORTED`); no
+legacy binary-format parser exists. Possibly-encrypted OOXML is detected
+via a declared-extension + OLE-signature heuristic
+(`ProfileStatus.BLOCKED_ENCRYPTED`) — documented explicitly as a
+heuristic, not forensic certainty. The OLE-signature/extension
+disambiguation between legacy `.xls` and "possibly encrypted OOXML" is
+inherently approximate for the same reason. No cell values, formulas'
+actual content, or raw data of any kind are captured — this is
+structural profiling only, by design; raw ingestion is deferred to a
+later prompt. Structural profiling always reads from the immutable
+archive established in Prompt 3, never from a source root's current
+location.
+
+**Next prompt:** Phase 1 Prompt 5 of 22 — Workbook Discovery and
+Structural Profiling, Part 2. Not started.

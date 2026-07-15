@@ -7,23 +7,44 @@ lane rather than absorbing responsibilities that belong to a neighboring
 subsystem. See `docs/DOMAIN_VOCABULARY.md` for the terms used below and
 `docs/PHASE_1_ROADMAP.md` for when each subsystem arrives.
 
-## Source archive and registry (Prompt 3)
+## Source archive and registry (Prompt 3) **[implemented]**
 
-**Owns:** source-file identity, immutable archival preservation,
-fingerprinting, discovery registration, duplicate-file detection,
-source-file lifecycle (discovered / archived / quarantined / etc.).
+**Owns:** source-root registration and overlap protection, recursive
+discovery, streaming content fingerprinting, immutable content-addressed
+archival, source-observation registry (content identity vs. occurrence
+vs. change history, kept as three distinct concepts), exact-duplicate
+detection, and the portable source manifest export. See
+`docs/SOURCE_CUSTODY.md` for the full design.
 
-**Does not own:** understanding what is *inside* a file (that's workbook
-profiling), interpreting business meaning (that's schema mapping).
+**Does not own, and does not do:** understanding what is *inside* a file
+(sheet structure, headers, rows -- that's workbook profiling, Prompts
+4-5), interpreting business meaning (schema mapping, Prompts 8-9),
+deciding whether a `.xlsx`/`.csv` extension actually corresponds to a
+well-formed workbook (extension is a discovery-time classification hint
+only, never validated structurally in this subsystem).
 
-## Workbook profiling (Prompts 4-5)
+## Workbook profiling (Prompts 4-5) **[Prompt 4 implemented]**
 
-**Owns:** structural inspection of a registered source file -- sheet
-names, column headers, row counts, data-type hints -- without claiming to
-understand business semantics.
+**Owns:** structural inspection of an already-archived content object --
+physical format identification (independent of declared extension),
+workbook inventory (sheet names/order/visibility, defined names, macro/
+protection indicators), worksheet structural inventory (reported vs.
+observed dimensions, non-empty cell/populated-row counts, merge/formula/
+hyperlink/comment counts, hidden rows/columns) -- without claiming to
+understand business semantics, and without ever executing macros,
+evaluating formulas, or following hyperlinks/external references. See
+`docs/WORKBOOK_PROFILING.md` for the full design.
 
-**Does not own:** deciding what a column *means* (schema mapping), reading
-every row's full content into canonical structures (raw ingestion).
+**Does not own, and does not do:** deciding what a column *means* (schema
+mapping, Prompt 8-9), reading every row's full cell content into
+canonical structures (raw ingestion, Prompt 6-7 -- a structural profile
+never stores cell business content, only counts/bounds/flags), header
+detection or data-type inference (reserved for Prompt 5 / schema
+mapping), full CSV structural profiling (deliberately deferred -- see
+`docs/WORKBOOK_PROFILING.md` "CSV policy"), or parsing legacy `.xls`/
+encrypted OOXML content (no safe reader exists for these in Phase 1;
+truthfully recorded as `UNSUPPORTED`/`BLOCKED_ENCRYPTED`, never silently
+skipped).
 
 ## Raw ingestion (Prompts 6-7)
 

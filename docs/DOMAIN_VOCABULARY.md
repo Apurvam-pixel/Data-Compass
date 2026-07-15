@@ -40,27 +40,73 @@ system or a user *did something* at a point in time (e.g. "run X was
 created", "run X failed"). Distinct from provenance/evidence (below).
 See `data_compass.domain.audit.AuditEvent`.
 
+**Source root** **[implemented, Prompt 3]** -- A user-registered,
+explicitly-scanned filesystem location: a stable `source_root_id`, a
+human-assigned `label` (the portable identity humans and future
+cross-machine reconciliation rely on), a current-machine `root_path`
+(operational, not identity), and an `active` flag. See
+`data_compass.domain.source.SourceRoot` and
+`docs/SOURCE_CUSTODY.md`.
+
+**Content object** **[implemented, Prompt 3]** -- Content identity:
+exact bytes, identified by a cryptographic fingerprint
+(`algorithm`/`digest`/`size_bytes`), deduplicated independent of any
+filename, path, or modified time. See
+`data_compass.domain.source.ContentObject`.
+
+**Source observation** **[implemented, Prompt 3]** -- Source
+occurrence/location: "this content (or a failed/unstable attempt to read
+something) was observed at this relative path, beneath this source
+root, at this time, by this discovery run." History-preserving: a
+changed path supersedes the previous observation (`is_current -> 0`)
+rather than overwriting it. This is the concept previously described
+below (in earlier drafts of this document) as "source file version /
+observed file instance" -- now implemented as
+`data_compass.domain.source.SourceObservation`. A single logical file
+(one content identity) may have many source observations across many
+paths, source roots, and points in time.
+
+**Archive object** **[implemented, Prompt 3]** -- The immutable,
+content-addressed archived copy of a content object, stored under
+`<workspace>/source_archive/`. At most one archive object exists per
+content object. See `data_compass.domain.source.ArchiveObject` and
+`docs/SOURCE_CUSTODY.md` "Immutable archive".
+
+**Workbook profile** **[implemented, Prompt 4]** -- The structural
+profile of one archived content object under one profiler identity:
+detected physical format, sheet count/visibility breakdown, defined
+names, macro/protection indicators, and profiling status. Never records
+business meaning or full cell content. One row per
+`(content_id, profiler_name, profiler_version)`. See
+`data_compass.domain.profile.WorkbookProfile` and
+`docs/WORKBOOK_PROFILING.md`.
+
+**Worksheet profile** **[implemented, Prompt 4]** -- The structural
+profile of a single worksheet within a workbook profile: reported vs.
+observed dimensions, non-empty cell/populated-row counts, merge/formula/
+hyperlink/comment counts, hidden row/column counts. See
+`data_compass.domain.profile.WorksheetProfile`.
+
+**Profile warning** **[implemented, Prompt 4]** -- A bounded, structured
+diagnostic finding recorded during structural profiling (e.g. an
+unresolved sheet reference, a malformed worksheet part, an
+extension/format mismatch), tied to a workbook profile and optionally a
+specific worksheet profile. Mirrors the `FailureInfo` safety discipline
+from Prompt 2: a stable code, a safe message, small structured context --
+never a raw stack trace or unbounded workbook content. See
+`data_compass.domain.profile.ProfileWarning`.
+
 ## Concepts for future source-handling prompts (not yet implemented)
-
-**Source file** **[future, Prompt 3]** -- A single physical file
-discovered in the user's existing research (a workbook, CSV, etc.),
-identified by a stable identity independent of where it currently sits on
-disk. Original bytes are never modified once registered (see
-`docs/DATA_INVARIANTS.md` #1).
-
-**Source file version / observed file instance** **[future, Prompt 3]**
--- Because the same logical source file may be re-encountered (moved,
-copied, re-exported) across multiple discovery passes, the architecture
-distinguishes the *logical source file identity* from each *observed
-instance* of encountering it (a specific path, size, and modified time at
-a specific discovery time). A source file has one identity and
-potentially many observed instances.
 
 **Source occurrence** **[future, Prompts 6-10]** -- A single raw
 record's appearance within a specific source file (e.g. "row 42 of sheet
 'Customers' in file X"). One real-world fact may have many source
 occurrences across many files; one source file has many source
-occurrences within it.
+occurrences within it. Not to be confused with the implemented **source
+observation** (above): a source observation is a custody-level fact
+("this content was found at this path at this time"), while a source
+occurrence is a data-level fact about one row/record *inside* an already
+custody-registered file -- a later, finer-grained concept.
 
 **Raw record** **[future, Prompt 6-7]** -- A losslessly captured row/unit
 of data from a source occurrence, before any interpretation. Preserves

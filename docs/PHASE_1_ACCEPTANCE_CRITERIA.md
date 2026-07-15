@@ -158,6 +158,65 @@ successfully — only that the offline baseline above was.
 | 50 | The implementation ledger records Prompt 3 only after mandatory criteria pass | `docs/IMPLEMENTATION_LEDGER.md`. |
 | 51 | Prompt 4 has not been prematurely implemented | No workbook-opening, sheet-enumeration, header-detection, or schema-mapping code exists anywhere in `src/`. |
 
+# Prompt 4 Acceptance Criteria
+
+| # | Criterion | How to re-verify |
+|---|---|---|
+| 1 | Prompts 1-3 functionality remain working | Full Prompt 1-3 unit/integration suites still pass unchanged. |
+| 2 | Physical file format is identified independent of file extension | `data_compass.infra.format_detection.identify_format()` reads magic bytes/ZIP central directory, never trusts the declared extension alone; `tests/unit/test_format_detection.py`. |
+| 3 | Valid OOXML workbooks are recognized | `TestValidOoxml`; `.xlsx`/`.xlsm` with correct `[Content_Types].xml` and `xl/workbook.xml` classify as supported. |
+| 4 | Extension/content mismatches are detected, not silently trusted | `TestExtensionMismatch`; a `.xlsx`-named file that is actually a plain ZIP or CSV is classified by its real content. |
+| 5 | Legacy `.xls` (OLE/CFB) is recognized as a distinct, explicitly unsupported category | OLE/CFB signature check; `DetectedFormat.LEGACY_XLS`; never mis-parsed as OOXML. |
+| 6 | Possibly-encrypted OOXML is distinguished from legacy `.xls` | Declared-extension + OLE-signature heuristic documented as a heuristic, not forensic certainty; `docs/WORKBOOK_PROFILING.md` "Format support matrix". |
+| 7 | Malformed/non-ZIP/non-OOXML input fails safely, never raises an unhandled exception | `TestMalformedAndUnsupported`; always returns a `FormatDetectionResult`, never propagates a raw parser exception to the caller. |
+| 8 | CSV/delimited text is recognized and explicitly deferred, not silently mis-profiled as a workbook | `DetectedFormat.DELIMITED_TEXT`; `ProfileStatus.DEFERRED`; `docs/WORKBOOK_PROFILING.md` "CSV policy (deferred)". |
+| 9 | A declared-size ZIP-bomb pre-check exists | `data_compass.infra.zip_safety.check_archive_safety()`; rejects central-directory-declared sizes beyond configured limits before any decompression. |
+| 10 | An actual-bytes-read ZIP-bomb defense exists independent of declared size | `BoundedReader`; enforces a hard cap on real decompressed bytes read, defending against a lying/absent declared size. |
+| 11 | ZIP safety limits are configurable, not hardcoded to one value | `DEFAULT_ZIP_SAFETY_LIMITS` is a parameter of `read_ooxml_structure()`/`identify_format()`, not a module-level constant baked into the parsing logic. |
+| 12 | ZIP safety is exercised by both format detection and structural reading | `TestZipSafetyIntegration` (format_detection); `TestZipSafetyEnforcedDuringRead` (ooxml_reader). |
+| 13 | The OOXML reader uses only the standard library | `data_compass.infra.ooxml_reader` imports only `zipfile` and `xml.etree.ElementTree`; no `openpyxl` import anywhere in `src/`; `docs/DECISIONS.md` D16. |
+| 14 | XML parsing is bounded-memory (streaming), not whole-document DOM | `ET.iterparse` with per-element `.clear()` on a `_CLEAR_ON_END` frozenset; no `ET.parse()`/full-tree load of worksheet XML anywhere. |
+| 15 | Workbook-level structural facts are captured | `WorkbookStructure`: sheet_count, visible/hidden/very_hidden_sheet_count, defined_name_count, external_link_count, has_macros, workbook_protected, calc_mode, date_system. |
+| 16 | Worksheet-level structural facts are captured | `WorksheetStructure`: sheet_index/name/visibility, reported and observed dimensions, non_empty_cell_count, populated_row_count, merged_range_count, formula_cell_count, hyperlink_count, comment_count, hidden_row/column_count. |
+| 17 | Reported and observed worksheet dimensions are computed from disjoint sources | Reported comes only from the `<dimension>` element; observed comes only from actually-populated `<c>` cells; `docs/DECISIONS.md` D19. |
+| 18 | An empty `<row>` shell never inflates the observed bounds | `test_observed_bounds_come_only_from_actual_populated_cells` in `test_ooxml_reader.py`, which pins the D19 bug fix. |
+| 19 | Macros are never executed, only detected | `has_macros` is a boolean presence check (`xl/vbaProject.bin` / macro-enabled content type), never a VBA interpreter; `docs/DATA_INVARIANTS.md` #14. |
+| 20 | Formulas are never evaluated | `formula_cell_count` counts `<f>` elements; no formula engine exists anywhere in `src/`. |
+| 21 | Hyperlinks and external links are never followed | `hyperlink_count`/`external_link_count` are structural counts only; no network or filesystem access triggered by their presence. |
+| 22 | Per-sheet failures are isolated, not fatal to the whole workbook read | Missing rels/target or malformed single-sheet XML produces an empty/placeholder `WorksheetStructure` with a warning, not an aborted read; `TestSafeFailureHandling`. |
+| 23 | Profiler identity is deterministic and extends the existing ID pattern | `compute_workbook_profile_id(content_id, profiler_name, profiler_version)`; `docs/DECISIONS.md` D17 (extends D12). |
+| 24 | Re-profiling the same content under the same profiler identity is idempotent | `WorkbookProfileRepository.upsert()` (`INSERT ... ON CONFLICT DO UPDATE`); `TestIdempotentReprofiling`. |
+| 25 | Re-profiling replaces child rows wholesale rather than accumulating duplicates | `WorksheetProfileRepository.replace_all_for_workbook()` / `ProfileWarningRepository.replace_all_for_workbook()` (delete-then-reinsert). |
+| 26 | A `FAILED` profile always carries a diagnostic warning and non-zero error count | `_status_for_unsupported()` fix; `docs/DECISIONS.md` D18; `test_invalid_zip_is_failed`. |
+| 27 | Every `ProfileStatus` value has clear, non-overlapping semantics | `docs/WORKBOOK_PROFILING.md` "Profile status model" documents all 7 values (including `UNSUPPORTED`, `BLOCKED_ENCRYPTED`, `DEFERRED`) with no ambiguity between them. |
+| 28 | Profiling always reads from the immutable archive, never a source root's current location | `WorkbookProfilingService._profile_one()` requires an `ArchiveObject`, raises `ValidationError` if none exists; never opens a `SourceObservation`'s live path. |
+| 29 | Single-content profiling integrates with processing runs | `profile_content()` creates/starts/completes-or-fails a `workbook_profiling` `ProcessingRun`. |
+| 30 | Bounded batch profiling exists and integrates with processing runs | `profile_pending(limit=...)` wraps a `workbook_profiling_batch` run; `list_unprofiled_content_ids()` bounds the batch size. |
+| 31 | One bad/unsupported workbook never aborts a batch | `TestBoundedBatchProfiling`; per-item `ValidationError` is caught and counted, not re-raised out of the batch loop; mirrors Prompt 3's isolated-failure policy (D14). |
+| 32 | Audit events are recorded at sensible granularity | `workbook_profiled` per single-content call; `workbook_profiling_batch_summary` once per batch, never once per worksheet. |
+| 33 | Structural profiling is persisted through additive migrations | `0004_workbook_profiles.sql`; does not modify `0001_initial.sql`/`0002_processing_runs.sql`/`0003_source_registry.sql`. |
+| 34 | Prompt 3 → Prompt 4 migration is tested | `tests/integration/test_migrations.py::TestPromptThreeToPromptFourUpgrade`. |
+| 35 | Pre-existing migration tests remain accurate after a new migration is added | `TestPromptOneToPromptTwoUpgrade`/`TestPromptTwoToPromptThreeUpgrade` updated to compare against `_migration_files()` dynamically rather than hardcoded literal lists. |
+| 36 | Migration idempotence remains intact | `TestMigrationIdempotence` (unchanged, still passing; new migration included in the idempotence check). |
+| 37 | No cell business content (actual values) is ever persisted by the profiler | `WorksheetProfile` fields are exclusively structural counts/booleans/dimensions; verified by schema review of `0004_workbook_profiles.sql` and `WorksheetProfile` dataclass. |
+| 38 | CLI supports single-content and batch profiling | `profile content --content-id ID`; `profile pending [--limit N]`. |
+| 39 | CLI supports profile inspection | `profile list [--status S] [--limit N]`; `profile show WORKBOOK_PROFILE_ID`; `profile worksheets WORKBOOK_PROFILE_ID`; `profile warnings WORKBOOK_PROFILE_ID`. |
+| 40 | CLI supports portable profile export | `profile export --output PATH [--status S]`. |
+| 41 | Machine-readable JSON output is available where appropriate | Every new CLI command prints JSON via `json.dumps(..., indent=2, default=str)`, consistent with Prompts 2-3's CLI. |
+| 42 | List/query operations are bounded by default | `WorkbookProfileRepository.list()` has a `DEFAULT_LIST_LIMIT`/`MAX_LIST_LIMIT` pair, mirroring the Prompt 2/3 repository pattern. |
+| 43 | A portable structural-profile export excludes machine-specific paths | `ProfileExportService`; `test_profile_export_excludes_machine_specific_paths`. |
+| 44 | Synthetic OOXML fixtures are used for testing, no real workbook files are checked in | `tests/fixtures/ooxml_builder.py` builds workbook bytes programmatically; no `.xlsx` binary fixture files exist in the repository. |
+| 45 | No real user data is required for tests | Every Prompt 4 test uses synthetic bytes built by `ooxml_builder.py` or inline byte literals. |
+| 46 | Portability remains intact | `tests/integration/test_portability.py::TestWorkbookProfilingPortability` (2 new tests) plus all prior portability tests unchanged, still passing. |
+| 47 | No GitHub runtime dependency exists | No code path added in Prompt 4 imports/calls a GitHub API. |
+| 48 | No internet runtime dependency exists | All Prompt 4 code uses only the standard library (`zipfile`, `xml.etree.ElementTree`, `sqlite3`, `json`). |
+| 49 | No confidential dataset, active database, credential, or secret is tracked by Git | Tracked-file audit in the final chat response. |
+| 50 | All automated tests pass | See Verification Results in the final chat response — 319 tests (301 unit + 18 integration). |
+| 51 | The configured offline quality baseline passes | Same offline baseline as Prompts 1-3, re-run for every Prompt 4 file plus a full-repository re-scan. |
+| 52 | Documentation accurately reflects the implementation | `docs/WORKBOOK_PROFILING.md` (new), plus updates to `README.md`, `docs/ARCHITECTURE.md`, `docs/DATA_INVARIANTS.md`, `docs/DECISIONS.md`, `docs/DOMAIN_VOCABULARY.md`, `docs/CAPABILITY_BOUNDARIES.md`, `docs/PORTABILITY_AND_RECOVERY.md`. |
+| 53 | The implementation ledger records Prompt 4 only after mandatory criteria pass | `docs/IMPLEMENTATION_LEDGER.md`. |
+| 54 | Prompt 5 has not been prematurely implemented | No raw cell-content ingestion, encrypted-workbook unlocking, or schema-mapping code exists anywhere in `src/`; Prompt 4 is explicitly scoped as "Part 1" per `docs/PHASE_1_ROADMAP.md`. |
+
 ## Prompt 3 dry-run policy (evaluated, deferred)
 
 A discovery-only "dry run" mode (traverse + classify + report counts,
